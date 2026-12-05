@@ -7,7 +7,9 @@ import { dispatchExecution } from '../queue'
 import { calculateNextExecution } from '../schedule'
 import type { CloudflareEnv, JsonRecord } from '../types'
 import { computeGscPeriods } from './gsc'
+import { applyTaskToWordPress, GuardrailViolationError, rollbackHistoryRecord } from './apply'
 import { DEFAULT_SEO_JOB_CONFIG, parseSeoJobConfig, type SeoJobConfig, type SeoRunMode } from './types'
+import { createWordPressSeoAdapter } from './wp-adapter'
 
 export const STALE_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000
 
@@ -372,6 +374,95 @@ seoRoutes.get('/tasks/:id/logs', async (context) => {
   return context.json(serializeRows(rows.results))
 })
 
+seoRoutes.post('/tasks/:id/approve', async (context) => {
+  const id = parseId(context.req.param('id'))
+  if (!id) throw new HTTPException(400, { message: 'Invalid task id' })
+
+  let body: JsonRecord = {}
+  const contentType = context.req.header('content-type') || ''
+  if (contentType.includes('application/json')) {
+    body = await readJsonBody(context)
+  }
+
+  const wpAdapter = await createWordPressSeoAdapter(context.env)
+  try {
+    const result = await applyTaskToWordPress(context.env, wpAdapter, {
+      taskId: id,
+      appliedBy: String(context.get('user').id),
+      overrides: {
+        seoTitle: typeof body.seoTitle === 'string' ? body.seoTitle : undefined,
+        seoDescription: typeof body.seoDescription === 'string' ? body.seoDescription : undefined,
+        applyFaq: typeof body.applyFaq === 'boolean' ? body.applyFaq : undefined,
+        replaceExistingFaq: typeof body.replaceExistingFaq === 'boolean' ? body.replaceExistingFaq : undefined,
+        faqHtml: typeof body.faqHtml === 'string' ? body.faqHtml : undefined,
+      },
+    })
+
+    const taskRow = await context.env.DB.prepare('SELECT run_id FROM seo_url_tasks WHERE id = ?').bind(id).first<{ run_id: number }>()
+    if (taskRow) {
+      const counts = await context.env.DB.prepare(`
+        SELECT
+          SUM(CASE WHEN status = 'APPLIED' THEN 1 ELSE 0 END) AS applied,
+          SUM(CASE WHEN status IN ('PENDING_APPROVAL', 'NEEDS_REVIEW', 'DRY_RUN_READY') THEN 1 ELSE 0 END) AS pending
+        FROM seo_url_tasks WHERE run_id = ?
+      `).bind(taskRow.run_id).first<{ applied: number; pending: number }>()
+      await context.env.DB.prepare(`
+        UPDATE seo_optimization_runs SET applied_urls = ?, pending_approval_urls = ? WHERE id = ?
+      `).bind(Number(counts?.applied || 0), Number(counts?.pending || 0), taskRow.run_id).run()
+    }
+
+    return context.json(result)
+  } catch (error) {
+    if (error instanceof GuardrailViolationError) {
+      return context.json({ message: error.message, guardrailIssues: error.issues }, 400)
+    }
+    throw error
+  }
+})
+
+seoRoutes.post('/tasks/:id/retry', async (context) => {
+  const id = parseId(context.req.param('id'))
+  if (!id) throw new HTTPException(400, { message: 'Invalid task id' })
+
+  const task = await context.env.DB.prepare(`
+    SELECT t.id, t.run_id, t.status, r.execution_id
+    FROM seo_url_tasks t
+    JOIN seo_optimization_runs r ON r.id = t.run_id
+    WHERE t.id = ?
+  `).bind(id).first<{ id: number; run_id: number; status: string; execution_id: number }>()
+  if (!task) throw new HTTPException(404, { message: 'SEO task not found' })
+  if (task.status !== 'FAILED') {
+    throw new HTTPException(400, { message: 'Chỉ có thể chạy lại các URL đang ở trạng thái FAILED' })
+  }
+
+  const activeRun = await findActiveSeoRun(context.env)
+  if (activeRun) {
+    throw new HTTPException(409, { message: `Đợt chạy SEO #${activeRun.id} đang hoạt động. Vui lòng đợi hoàn tất.` })
+  }
+
+  const ts = nowIso()
+  const workflowInstanceId = `seo-retry-${task.id}-${Date.now()}`
+  await context.env.DB.batch([
+    context.env.DB.prepare(`
+      UPDATE seo_optimization_runs SET status = 'RUNNING', workflow_instance_id = ?, finished_at = NULL WHERE id = ?
+    `).bind(workflowInstanceId, task.run_id),
+    context.env.DB.prepare(`
+      UPDATE seo_url_tasks SET status = 'QUEUED', current_step = 'QUEUED', error_message = NULL, updated_at = ? WHERE id = ?
+    `).bind(ts, task.id),
+  ])
+
+  await context.env.SEO_OPT_WORKFLOW.create({
+    id: workflowInstanceId,
+    params: {
+      executionId: task.execution_id,
+      runId: task.run_id,
+      retryTaskId: task.id,
+    },
+  })
+
+  return context.json({ taskId: task.id, runId: task.run_id, workflowInstanceId }, 202)
+})
+
 seoRoutes.post('/tasks/:id/reject', async (context) => {
   const id = parseId(context.req.param('id'))
   if (!id) throw new HTTPException(400, { message: 'Invalid task id' })
@@ -398,6 +489,14 @@ seoRoutes.get('/history', async (context) => {
     SELECT * FROM seo_optimization_history ORDER BY applied_at DESC, id DESC LIMIT 100
   `).all<Record<string, unknown>>()
   return context.json(serializeRows(rows.results))
+})
+
+seoRoutes.post('/history/:id/rollback', async (context) => {
+  const id = parseId(context.req.param('id'))
+  if (!id) throw new HTTPException(400, { message: 'Invalid history id' })
+  const wpAdapter = await createWordPressSeoAdapter(context.env)
+  const result = await rollbackHistoryRecord(context.env, wpAdapter, id, context.get('user').id)
+  return context.json(result)
 })
 
 seoRoutes.get('/tracked-articles', async (context) => {

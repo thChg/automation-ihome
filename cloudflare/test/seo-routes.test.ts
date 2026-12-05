@@ -1,9 +1,14 @@
 import { Hono } from 'hono'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppEnv } from '../src/auth'
+import { encryptCredentials } from '../src/integrations'
 import { seoRoutes } from '../src/seo/routes'
 import type { CloudflareEnv } from '../src/types'
 import { createTestD1 } from './helpers/d1-sqlite'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 function buildTestApp(db: D1Database, workflowCreate = vi.fn(async () => ({ id: 'wf-1' }))) {
   const app = new Hono<AppEnv>()
@@ -133,5 +138,127 @@ describe('SEO routes (Phase 1)', () => {
     expect(populated.kpis.clicks).toBe(80)
     expect(populated.kpis.impressions).toBe(1600)
     expect(populated.dailySeries).toHaveLength(2)
+  })
+
+  it('POST /tasks/:id/approve validates guardrail overrides, applies to WP, and POST /history/:id/rollback restores original', async () => {
+    const { db, sqlite } = createTestD1()
+    const { app, env } = buildTestApp(db)
+
+    const encryptedWp = await encryptCredentials(env, {
+      siteUrl: 'https://ihomestore.vn',
+      username: 'bot',
+      applicationPassword: 'pw',
+    })
+    sqlite.prepare(`
+      INSERT INTO automation_integrations (integration_type, name, status, config, encrypted_credentials, created_by)
+      VALUES ('WORDPRESS', 'WP', 'CONNECTED', '{}', ?, 1)
+    `).run(encryptedWp)
+
+    const cfgRes = await app.fetch(new Request('http://localhost/api/automation/seo/config'), env)
+    const cfg = (await cfgRes.json()) as { jobId: number }
+    const now = new Date().toISOString()
+    sqlite.prepare(`INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at) VALUES (1, 'e1', ?, 'SUCCESS', 'MANUAL', '{}', ?, ?)`).run(cfg.jobId, now, now)
+    sqlite.prepare(`INSERT INTO seo_optimization_runs (id, execution_id, site_url, mode, dry_run, status, started_at) VALUES (1, 1, 'sc-domain:ihomestore.vn', 'SYNC_AND_OPTIMIZE', 0, 'COMPLETED', ?)`).run(now)
+    sqlite.prepare(`
+      INSERT INTO seo_url_tasks (id, run_id, url, wp_post_id, post_type, issue_type, action_scope, status, before_json, proposal_json, created_at, updated_at)
+      VALUES (10, 1, 'https://ihomestore.vn/p1/', 77, 'post', 'LOW_CTR', 'META_ONLY', 'PENDING_APPROVAL', ?, ?, ?, ?)
+    `).run(
+      JSON.stringify({
+        wpPostId: 77,
+        postType: 'post',
+        slug: 'p1',
+        link: 'https://ihomestore.vn/p1/',
+        status: 'publish',
+        title: 'Đánh giá máy tăm nước chính hãng tại iHome Store',
+        content: '<p>Original body</p>',
+        excerpt: '',
+        rankMath: { focusKeyword: 'máy tăm nước', seoTitle: 'Old Title', description: 'Old Desc' },
+        hasFlatsomeShortcodes: false,
+        hasExistingFaq: false,
+      }),
+      JSON.stringify({
+        reason: 'Low CTR',
+        action_scope: 'META_ONLY',
+        new_rank_math_title: 'Đánh giá máy tăm nước chính hãng tại iHome Store',
+        new_rank_math_description:
+          'So sánh các dòng máy tăm nước chính hãng được ưa chuộng nhất, hướng dẫn chọn mua theo nhu cầu và bảo hành tận nơi tại iHome Store.',
+        suggested_faq_html: null,
+        content_recommendations: [],
+        confidence_score: 90,
+      }),
+      now,
+      now,
+    )
+
+    const badApprove = await app.fetch(
+      new Request('http://localhost/api/automation/seo/tasks/10/approve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          seoDescription:
+            'So sánh các dòng máy tăm nước chính hãng & hướng dẫn chọn mua theo nhu cầu và chính sách bảo hành chính hãng tận nơi tại iHome Store.',
+        }),
+      }),
+      env,
+    )
+    expect(badApprove.status).toBe(400)
+    const badBody = (await badApprove.json()) as { guardrailIssues: string[] }
+    expect(badBody.guardrailIssues.some((i) => i.includes('&'))).toBe(true)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ jsonrpc: '2.0', id: '1', result: { content: [{ type: 'text', text: '{"ok":true}' }] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+
+    const okApprove = await app.fetch(
+      new Request('http://localhost/api/automation/seo/tasks/10/approve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+      env,
+    )
+    expect(okApprove.status).toBe(200)
+    const applied = (await okApprove.json()) as { historyId: number }
+    expect(applied.historyId).toBeGreaterThan(0)
+
+    const rbRes = await app.fetch(
+      new Request(`http://localhost/api/automation/seo/history/${applied.historyId}/rollback`, { method: 'POST' }),
+      env,
+    )
+    expect(rbRes.status).toBe(200)
+    const rbBody = (await rbRes.json()) as { historyId: number; wpPostId: number; restoredContent: boolean }
+    expect(rbBody).toEqual({ historyId: applied.historyId, wpPostId: 77, restoredContent: false })
+  })
+
+  it('POST /tasks/:id/retry validates FAILED status, blocks on active run with 409, and launches workflow when valid', async () => {
+    const { db, sqlite } = createTestD1()
+    const { app, env, workflowCreate } = buildTestApp(db)
+
+    const cfgRes = await app.fetch(new Request('http://localhost/api/automation/seo/config'), env)
+    const cfg = (await cfgRes.json()) as { jobId: number }
+    const now = new Date().toISOString()
+    sqlite.prepare(`INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at) VALUES (1, 'e1', ?, 'SUCCESS', 'MANUAL', '{}', ?, ?)`).run(cfg.jobId, now, now)
+    sqlite.prepare(`INSERT INTO seo_optimization_runs (id, execution_id, site_url, mode, dry_run, status, started_at) VALUES (1, 1, 'sc-domain:ihomestore.vn', 'SYNC_AND_OPTIMIZE', 1, 'PARTIAL_FAILED', ?)`).run(now)
+    sqlite.prepare(`INSERT INTO seo_url_tasks (id, run_id, url, issue_type, status, created_at, updated_at) VALUES (20, 1, 'https://ihomestore.vn/ok/', 'LOW_CTR', 'DRY_RUN_READY', ?, ?)`).run(now, now)
+    sqlite.prepare(`INSERT INTO seo_url_tasks (id, run_id, url, issue_type, status, created_at, updated_at) VALUES (21, 1, 'https://ihomestore.vn/err/', 'LOW_CTR', 'FAILED', ?, ?)`).run(now, now)
+
+    const notFailed = await app.fetch(new Request('http://localhost/api/automation/seo/tasks/20/retry', { method: 'POST' }), env)
+    expect(notFailed.status).toBe(400)
+
+    const okRetry = await app.fetch(new Request('http://localhost/api/automation/seo/tasks/21/retry', { method: 'POST' }), env)
+    expect(okRetry.status).toBe(202)
+    expect(workflowCreate).toHaveBeenCalledTimes(1)
+    const callArg = workflowCreate.mock.calls[0][0] as { id: string; params: { retryTaskId: number } }
+    expect(callArg.id).toMatch(/^seo-retry-21-/)
+    expect(callArg.params.retryTaskId).toBe(21)
+
+    // While run 1 is now RUNNING, a second retry must return 409
+    sqlite.prepare(`UPDATE seo_url_tasks SET status = 'FAILED' WHERE id = 21`).run()
+    const conflictRetry = await app.fetch(new Request('http://localhost/api/automation/seo/tasks/21/retry', { method: 'POST' }), env)
+    expect(conflictRetry.status).toBe(409)
   })
 })

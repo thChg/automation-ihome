@@ -3,6 +3,7 @@ import { json, nowIso } from '../db'
 import { googleAccessToken, integrationConfig, integrationCredentials } from '../integrations'
 import type { CloudflareEnv } from '../types'
 import { analyzeUrlWithAi, type AnalyzeUrlInput, type AnalyzeUrlOutput } from './ai'
+import { applyTaskToWordPress, sendZaloRunSummary } from './apply'
 import {
   classifyAndRankCandidates,
   classifyUrlIssue,
@@ -44,7 +45,7 @@ export interface WorkflowDeps {
   fetchTopQueries?: typeof fetchGscTopQueriesForUrl
   analyzeAi?: (env: CloudflareEnv, input: AnalyzeUrlInput) => Promise<AnalyzeUrlOutput>
   onAutoApply?: (env: CloudflareEnv, wpAdapter: WordPressSeoAdapter, taskId: number) => Promise<void>
-  onNotifyRunComplete?: (env: CloudflareEnv, runId: number, config: SeoJobConfig) => Promise<void>
+  sendZaloSummary?: typeof sendZaloRunSummary
   now?: () => Date
 }
 
@@ -454,10 +455,18 @@ export async function processSingleUrlTask(
       totalTokens: aiResult.tokenUsage.totalTokens,
     })
 
-    if (nextStatus === 'RUNNING' && nextStep === 'APPLYING_WP' && deps.onAutoApply) {
+    if (nextStatus === 'RUNNING' && nextStep === 'APPLYING_WP') {
       await step.do(`apply-wp-${taskId}`, WP_RETRY_OPTIONS, async () => {
         const wpAdapter = await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
-        await deps.onAutoApply!(env, wpAdapter, taskId)
+        if (deps.onAutoApply) {
+          await deps.onAutoApply(env, wpAdapter, taskId)
+        } else {
+          await applyTaskToWordPress(env, wpAdapter, {
+            taskId,
+            appliedBy: 'AUTO',
+            minConfidenceScore: config.minConfidenceScore,
+          })
+        }
       })
     }
   } catch (error) {
@@ -474,7 +483,16 @@ async function refreshRunCountersAndFinalize(
   env: CloudflareEnv,
   executionId: number,
   runId: number,
-): Promise<{ status: 'COMPLETED' | 'PARTIAL_FAILED' }> {
+): Promise<{
+  status: 'COMPLETED' | 'PARTIAL_FAILED'
+  totalUrls: number
+  processed: number
+  applied: number
+  pendingApproval: number
+  skipped: number
+  failed: number
+  totalTokens: number
+}> {
   const rows = await env.DB.prepare(`
     SELECT status, token_usage_json FROM seo_url_tasks WHERE run_id = ?
   `).bind(runId).all<{ status: string; token_usage_json: string | null }>()
@@ -530,7 +548,16 @@ async function refreshRunCountersAndFinalize(
     `).bind('COMPLETED', ts, executionId),
   ])
 
-  return { status: finalStatus }
+  return {
+    status: finalStatus,
+    totalUrls: rows.results.length,
+    processed,
+    applied,
+    pendingApproval,
+    skipped,
+    failed,
+    totalTokens,
+  }
 }
 
 export async function executeSeoOptimizationRun(
@@ -583,11 +610,24 @@ export async function executeSeoOptimizationRun(
       await step.sleep(`pace-${taskId}`, '3 seconds')
     }
 
-    await step.do('finalize-run', () => refreshRunCountersAndFinalize(env, ctx.executionId, ctx.runId))
+    const finalized = await step.do('finalize-run', () => refreshRunCountersAndFinalize(env, ctx.executionId, ctx.runId))
 
-    if (!params.retryTaskId && ctx.config.mode === 'SYNC_AND_OPTIMIZE' && deps.onNotifyRunComplete) {
+    if (!params.retryTaskId && ctx.config.mode === 'SYNC_AND_OPTIMIZE' && ctx.config.notifyZaloGroupIds.length > 0) {
       await step.do('notify-zalo', async () => {
-        await deps.onNotifyRunComplete!(env, ctx.runId, ctx.config)
+        const sender = deps.sendZaloSummary || sendZaloRunSummary
+        const sent = await sender(env, {
+          runId: ctx.runId,
+          dryRun: ctx.config.dryRun,
+          totalUrls: finalized.totalUrls,
+          appliedUrls: finalized.applied,
+          pendingApprovalUrls: finalized.pendingApproval,
+          failedUrls: finalized.failed,
+          totalTokens: finalized.totalTokens,
+          groupIds: ctx.config.notifyZaloGroupIds,
+        })
+        if (sent.sent > 0) {
+          await env.DB.prepare(`UPDATE seo_optimization_runs SET notified_at = ? WHERE id = ?`).bind(nowIso(), ctx.runId).run()
+        }
       })
     }
   } catch (error) {

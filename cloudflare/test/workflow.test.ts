@@ -202,4 +202,204 @@ describe('executeSeoOptimizationRun (Phase 1 Dry-Run & SYNC_ONLY)', () => {
     expect(run.status).toBe('COMPLETED')
     expect(run.total_urls).toBe(0)
   })
+
+  it('auto-applies safe META_ONLY product, holds META_AND_FAQ post for approval, flags low confidence NEEDS_REVIEW, and sends Zalo summary', async () => {
+    const { db, sqlite } = createTestD1()
+    seedJobAndExecution(sqlite, {
+      siteUrl: 'sc-domain:ihomestore.vn',
+      mode: 'SYNC_AND_OPTIMIZE',
+      dryRun: false,
+      autoApplyMeta: true,
+      minConfidenceScore: 80,
+      notifyZaloGroupIds: ['grp-1'],
+    })
+
+    const updateSeoMeta = vi.fn(async () => {})
+    const updatePostContent = vi.fn(async () => {})
+    const sendZalo = vi.fn(async () => ({ sent: 1, failed: 0 }))
+    const wpAdapter: WordPressSeoAdapter = {
+      resolveAndFetchByUrl: vi.fn(async (url: string) => {
+        if (url.includes('prod-auto')) {
+          return {
+            wpPostId: 201,
+            postType: 'product',
+            slug: 'prod-auto',
+            link: url,
+            status: 'publish',
+            title: 'Robot hút bụi Ecovacs T30 Pro Omni chính hãng',
+            content: '<p>Mô tả SP</p>',
+            excerpt: '',
+            rankMath: { focusKeyword: 'ecovacs t30 pro omni', seoTitle: 'Old', description: 'Old' },
+            hasFlatsomeShortcodes: false,
+            hasExistingFaq: false,
+          }
+        }
+        return {
+          wpPostId: url.includes('post-faq') ? 202 : 203,
+          postType: 'post',
+          slug: url.includes('post-faq') ? 'post-faq' : 'post-low-conf',
+          link: url,
+          status: 'publish',
+          title: 'Kinh nghiệm chọn máy tăm nước cho gia đình',
+          content: '<p>Nội dung</p>',
+          excerpt: '',
+          rankMath: { focusKeyword: 'máy tăm nước', seoTitle: 'Old', description: 'Old' },
+          hasFlatsomeShortcodes: false,
+          hasExistingFaq: false,
+        }
+      }),
+      resolvePostStatusById: vi.fn(async () => null),
+      updateSeoMeta,
+      updatePostContent,
+      analyzePostSeo: vi.fn(async () => ({ ok: true })),
+      purgePostCache: vi.fn(async () => {}),
+    }
+
+    const { step } = createFakeStep()
+    const env = { DB: db } as unknown as CloudflareEnv
+
+    await executeSeoOptimizationRun(env, { executionId: 10 }, step as never, {
+      getGoogleToken: async () => 'tok',
+      createWpAdapter: async () => wpAdapter,
+      fetchDailyMetrics: async () => [{ date: '2026-12-01', clicks: 50, impressions: 1000, ctr: 0.05, position: 5 }],
+      fetchPageMetrics: async (_t, _s, start) =>
+        start >= '2026-11-01'
+          ? [
+            { url: 'https://ihomestore.vn/prod-auto/', clicks: 5, impressions: 800, ctr: 0.006, position: 2.5 },
+            { url: 'https://ihomestore.vn/post-faq/', clicks: 10, impressions: 500, ctr: 0.02, position: 9.0 },
+            { url: 'https://ihomestore.vn/post-low-conf/', clicks: 8, impressions: 400, ctr: 0.02, position: 11.0 },
+          ]
+          : [],
+      fetchTopQueries: async () => [],
+      analyzeAi: async (_env, input) => {
+        if (input.snapshot.postType === 'product') {
+          return {
+            proposal: {
+              reason: 'Low CTR',
+              action_scope: 'META_ONLY',
+              new_rank_math_title: 'Robot Hút Bụi Ecovacs T30 Pro Omni Chính Hãng | iHome',
+              new_rank_math_description:
+                'Mua robot hút bụi Ecovacs T30 Pro Omni chính hãng, lực hút mạnh, tự giặt giẻ thông minh và bảo hành tận nơi tại iHome Store.',
+              suggested_faq_html: null,
+              content_recommendations: [],
+              confidence_score: 92,
+            },
+            tokenUsage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
+          }
+        }
+        if (input.snapshot.slug === 'post-faq') {
+          return {
+            proposal: {
+              reason: 'Quick win',
+              action_scope: 'META_AND_FAQ',
+              new_rank_math_title: 'Kinh Nghiệm Chọn Máy Tăm Nước Cho Gia Đình | iHome',
+              new_rank_math_description:
+                'Hướng dẫn chọn mua máy tăm nước phù hợp cho gia đình, so sánh áp lực tia nước và chính sách bảo hành chính hãng tại iHome Store.',
+              suggested_faq_html: '<h2>Câu hỏi thường gặp</h2><h3>Nên dùng mấy lần mỗi ngày?</h3><p>1-2 lần sau bữa ăn.</p>',
+              content_recommendations: ['Bổ sung bảng so sánh'],
+              confidence_score: 88,
+            },
+            tokenUsage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
+          }
+        }
+        return {
+          proposal: {
+            reason: 'Chưa chắc chắn',
+            action_scope: 'META_ONLY',
+            new_rank_math_title: 'Kinh Nghiệm Chọn Máy Tăm Nước Cho Gia Đình | iHome',
+            new_rank_math_description:
+              'Hướng dẫn chọn mua máy tăm nước phù hợp cho gia đình, so sánh áp lực tia nước và chính sách bảo hành chính hãng tại iHome Store.',
+            suggested_faq_html: null,
+            content_recommendations: [],
+            confidence_score: 70,
+          },
+          tokenUsage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
+        }
+      },
+      sendZaloSummary: sendZalo,
+    })
+
+    expect(updateSeoMeta).toHaveBeenCalledTimes(1)
+    expect(updatePostContent).not.toHaveBeenCalled()
+    expect(sendZalo).toHaveBeenCalledTimes(1)
+
+    const tasks = sqlite.prepare('SELECT url, status FROM seo_url_tasks ORDER BY id ASC').all() as Array<{ url: string; status: string }>
+    const statusByUrl = Object.fromEntries(tasks.map((t) => [t.url, t.status]))
+    expect(statusByUrl['https://ihomestore.vn/prod-auto/']).toBe('APPLIED')
+    expect(statusByUrl['https://ihomestore.vn/post-faq/']).toBe('PENDING_APPROVAL')
+    expect(statusByUrl['https://ihomestore.vn/post-low-conf/']).toBe('NEEDS_REVIEW')
+
+    const run = sqlite.prepare('SELECT notified_at, applied_urls, pending_approval_urls FROM seo_optimization_runs LIMIT 1').get() as Record<string, unknown>
+    expect(run.notified_at).toBeTruthy()
+    expect(run.applied_urls).toBe(1)
+    expect(run.pending_approval_urls).toBe(2)
+  })
+
+  it('retry mode skips GSC sync, re-runs only retryTaskId, and refreshes parent run counters', async () => {
+    const { db, sqlite } = createTestD1()
+    seedJobAndExecution(sqlite, {
+      siteUrl: 'sc-domain:ihomestore.vn',
+      mode: 'SYNC_AND_OPTIMIZE',
+      dryRun: true,
+    })
+    const now = new Date().toISOString()
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_runs (id, execution_id, site_url, mode, dry_run, status, total_urls, processed_urls, failed_urls, started_at)
+      VALUES (5, 10, 'sc-domain:ihomestore.vn', 'SYNC_AND_OPTIMIZE', 1, 'PARTIAL_FAILED', 1, 1, 1, ?)
+    `).run(now)
+    sqlite.prepare(`
+      INSERT INTO seo_url_tasks (id, run_id, url, issue_type, current_step, status, created_at, updated_at)
+      VALUES (55, 5, 'https://ihomestore.vn/retry-post/', 'LOW_CTR', 'QUEUED', 'QUEUED', ?, ?)
+    `).run(now, now)
+
+    const fetchPageMetrics = vi.fn()
+    const { step } = createFakeStep()
+    const env = { DB: db } as unknown as CloudflareEnv
+
+    await executeSeoOptimizationRun(env, { executionId: 10, runId: 5, retryTaskId: 55 }, step as never, {
+      getGoogleToken: async () => 'tok',
+      fetchPageMetrics: fetchPageMetrics as never,
+      fetchTopQueries: async () => [],
+      createWpAdapter: async () => ({
+        resolveAndFetchByUrl: async (url) => ({
+          wpPostId: 300,
+          postType: 'post',
+          slug: 'retry-post',
+          link: url,
+          status: 'publish',
+          title: 'Đánh giá máy tăm nước chính hãng tại iHome Store',
+          content: '<p>Body</p>',
+          excerpt: '',
+          rankMath: { focusKeyword: 'máy tăm nước', seoTitle: 'Old', description: 'Old' },
+          hasFlatsomeShortcodes: false,
+          hasExistingFaq: false,
+        }),
+        resolvePostStatusById: async () => null,
+        updateSeoMeta: async () => {},
+        updatePostContent: async () => {},
+        analyzePostSeo: async () => ({}),
+        purgePostCache: async () => {},
+      }),
+      analyzeAi: async () => ({
+        proposal: {
+          reason: 'Retry ok',
+          action_scope: 'META_ONLY',
+          new_rank_math_title: 'Đánh giá máy tăm nước chính hãng tại iHome Store',
+          new_rank_math_description:
+            'So sánh các dòng máy tăm nước chính hãng được ưa chuộng nhất, hướng dẫn chọn mua theo nhu cầu và bảo hành tận nơi tại iHome Store.',
+          suggested_faq_html: null,
+          content_recommendations: [],
+          confidence_score: 90,
+        },
+        tokenUsage: { promptTokens: 50, completionTokens: 20, totalTokens: 70 },
+      }),
+    })
+
+    expect(fetchPageMetrics).not.toHaveBeenCalled()
+    const task = sqlite.prepare('SELECT status FROM seo_url_tasks WHERE id = 55').get() as { status: string }
+    expect(task.status).toBe('DRY_RUN_READY')
+    const run = sqlite.prepare('SELECT status, failed_urls FROM seo_optimization_runs WHERE id = 5').get() as { status: string; failed_urls: number }
+    expect(run.status).toBe('COMPLETED')
+    expect(run.failed_urls).toBe(0)
+  })
 })
