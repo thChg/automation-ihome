@@ -12,6 +12,7 @@ import {
 import { calculateNextExecution } from './schedule'
 import { dispatchExecution } from './queue'
 import { listGscSites } from './seo/gsc'
+import { seoRoutes } from './seo/routes'
 import type { AppEnv } from './auth'
 import type { CloudflareEnv, JsonRecord } from './types'
 
@@ -126,6 +127,7 @@ api.post('/api/auth/logout', (context) => {
 api.use('/api/users', requireUser)
 api.use('/api/users/*', requireUser)
 api.use('/api/automation/*', requireUser)
+api.route('/api/automation/seo', seoRoutes)
 
 api.get('/api/users', requireAdmin, async (context) => {
   const rows = await context.env.DB.prepare(`
@@ -253,7 +255,7 @@ api.post('/api/automation/jobs', async (context) => {
   const name = requiredString(body.name, 'name')
   const jobType = requiredString(body.jobType, 'jobType')
   const scheduleType = requiredString(body.scheduleType, 'scheduleType')
-  if (!['SEO_ARTICLE_GENERATION', 'ZALO_MESSAGING'].includes(jobType)) throw new HTTPException(400, { message: 'Unsupported job type' })
+  if (!['SEO_ARTICLE_GENERATION', 'ZALO_MESSAGING', 'SEO_GSC_OPTIMIZATION'].includes(jobType)) throw new HTTPException(400, { message: 'Unsupported job type' })
   if (!['DAILY', 'WEEKLY', 'MONTHLY', 'CRON'].includes(scheduleType)) throw new HTTPException(400, { message: 'Unsupported schedule type' })
   const scheduleConfig = asRecord(body.scheduleConfig)
   const timezone = typeof body.timezone === 'string' ? body.timezone : 'Asia/Ho_Chi_Minh'
@@ -297,7 +299,7 @@ api.patch('/api/automation/jobs/:id', async (context) => {
   const body = await readJson(context)
   const jobType = typeof body.jobType === 'string' ? body.jobType : String(old.job_type)
   const scheduleType = typeof body.scheduleType === 'string' ? body.scheduleType : String(old.schedule_type)
-  if (!['SEO_ARTICLE_GENERATION', 'ZALO_MESSAGING'].includes(jobType)) throw new HTTPException(400, { message: 'Unsupported job type' })
+  if (!['SEO_ARTICLE_GENERATION', 'ZALO_MESSAGING', 'SEO_GSC_OPTIMIZATION'].includes(jobType)) throw new HTTPException(400, { message: 'Unsupported job type' })
   if (!['DAILY', 'WEEKLY', 'MONTHLY', 'CRON'].includes(scheduleType)) throw new HTTPException(400, { message: 'Unsupported schedule type' })
   const cronExpression = typeof body.cronExpression === 'string' ? body.cronExpression : body.cronExpression === null ? null : old.cron_expression as string | null
   const timezone = typeof body.timezone === 'string' ? body.timezone : String(old.timezone)
