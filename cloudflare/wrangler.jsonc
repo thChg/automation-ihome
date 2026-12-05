@@ -1,0 +1,57 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "ihome-automation",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-27",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/oauth/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ihome-automation",
+      "database_id": "959143f9-4a6d-4a95-9842-0b4960bc8675",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "ZALO_QUEUE",
+        "queue": "ihome-zalo"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "ihome-zalo",
+        "max_batch_size": 10,
+        "max_retries": 10,
+        "dead_letter_queue": "ihome-zalo-dlq"
+      }
+    ]
+  },
+  "workflows": [
+    {
+      "name": "seo-article-workflow",
+      "binding": "SEO_WORKFLOW",
+      "class_name": "SeoArticleWorkflow"
+    },
+    {
+      "name": "seo-optimization-run-workflow",
+      "binding": "SEO_OPT_WORKFLOW",
+      "class_name": "SeoOptimizationRunWorkflow"
+    }
+  ],
+  "triggers": {
+    "crons": ["* * * * *"]
+  }
+}

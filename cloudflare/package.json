@@ -1,0 +1,27 @@
+{
+  "name": "ihome-automation-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:frontend": "npm --prefix ../frontend run build",
+    "dev": "npm run build:frontend && wrangler dev",
+    "deploy": "npm run build:frontend && wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "d1:local": "wrangler d1 execute ihome-automation --local --file=migrations/0001_initial.sql",
+    "d1:remote": "wrangler d1 execute ihome-automation --remote --file=migrations/0001_initial.sql",
+    "d1:local:0002": "wrangler d1 execute ihome-automation --local --file=migrations/0002_seo_optimization.sql",
+    "d1:remote:0002": "wrangler d1 execute ihome-automation --remote --file=migrations/0002_seo_optimization.sql"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cron-parser": "^5.10.6",
+    "hono": "^4.11.7",
+    "jose": "^6.1.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.52.0"
+  }
+}

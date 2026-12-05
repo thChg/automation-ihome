@@ -1,0 +1,37 @@
+import type { SeoWorkflowParams } from './seo/types'
+
+export interface CloudflareEnv {
+  DB: D1Database
+  ASSETS: { fetch(request: Request): Promise<Response> }
+  ZALO_QUEUE: QueueBinding
+  SEO_WORKFLOW: WorkflowBinding<{ executionId: number }>
+  SEO_OPT_WORKFLOW: WorkflowBinding<SeoWorkflowParams>
+  JWT_SECRET: string
+  INTEGRATION_ENCRYPTION_KEY: string
+  GOOGLE_CLIENT_ID?: string
+  GOOGLE_CLIENT_SECRET?: string
+  GOOGLE_REDIRECT_URI?: string
+  ZALO_APP_ID?: string
+  ZALO_SECRET_KEY?: string
+  ZALO_REDIRECT_URI?: string
+  AI_API_KEY?: string
+  AI_BASE_URL?: string
+  AI_MODEL?: string
+}
+
+export interface QueueBinding {
+  send(body: unknown): Promise<void>
+}
+
+export interface WorkflowBinding<T = { executionId: number }> {
+  create(options: { id: string; params: T }): Promise<unknown>
+}
+
+export interface SessionUser {
+  id: number
+  email: string
+  role: string
+  status: string
+}
+
+export type JsonRecord = Record<string, unknown>
