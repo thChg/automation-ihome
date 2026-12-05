@@ -1,7 +1,8 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import type { ReactNode } from 'react'
+import { Toaster } from 'sonner'
 import { ProtectedRoute } from './components/ProtectedRoute'
-import { useAuth } from './context'
+import { ThemeProvider, useAuth, useTheme } from './context'
 import { LoginScreen, RegisterScreen } from './features/auth'
 import { UsersPage } from './features/users'
 import { ProfilePage } from './features/profile'
@@ -9,6 +10,19 @@ import { AppLayout } from './components/AppLayout'
 import { AutomationIntegrationsPage, AutomationPage } from './features/automation'
 import { SeoDashboardPage } from './features/seo'
 import './App.css'
+
+function AppToaster() {
+  const { theme } = useTheme()
+  return (
+    <Toaster
+      theme={theme}
+      richColors
+      position="top-right"
+      closeButton
+      duration={4000}
+    />
+  )
+}
 
 function PublicOnlyRoute({ children }: { children: ReactNode }) {
   const { user, sessionLoading } = useAuth()
@@ -27,32 +41,35 @@ function AdminRoute({ children }: { children: ReactNode }) {
 
 function App() {
   return (
-    <Routes>
-      <Route
-        path="/login"
-        element={<PublicOnlyRoute><LoginScreen /></PublicOnlyRoute>}
-      />
-      <Route
-        path="/register"
-        element={<PublicOnlyRoute><RegisterScreen /></PublicOnlyRoute>}
-      />
-      <Route element={<ProtectedRoute />}>
-        <Route element={<AppLayout />}>
-          <Route path="/" element={<AutomationPage />} />
-          <Route path="/seo" element={<SeoDashboardPage />} />
-          <Route path="/automation/jobs" element={<Navigate to="/" replace />} />
-          <Route path="/configuration" element={<AutomationIntegrationsPage />} />
-          <Route path="/automation/integrations" element={<Navigate to="/configuration" replace />} />
-          <Route
-            path="/users"
-            element={<AdminRoute><UsersPage /></AdminRoute>}
-          />
-          <Route path="/profile" element={<ProfilePage />} />
-          <Route path="/automation" element={<Navigate to="/" replace />} />
+    <ThemeProvider>
+      <AppToaster />
+      <Routes>
+        <Route
+          path="/login"
+          element={<PublicOnlyRoute><LoginScreen /></PublicOnlyRoute>}
+        />
+        <Route
+          path="/register"
+          element={<PublicOnlyRoute><RegisterScreen /></PublicOnlyRoute>}
+        />
+        <Route element={<ProtectedRoute />}>
+          <Route element={<AppLayout />}>
+            <Route path="/" element={<AutomationPage />} />
+            <Route path="/seo" element={<SeoDashboardPage />} />
+            <Route path="/automation/jobs" element={<Navigate to="/" replace />} />
+            <Route path="/configuration" element={<AutomationIntegrationsPage />} />
+            <Route path="/automation/integrations" element={<Navigate to="/configuration" replace />} />
+            <Route
+              path="/users"
+              element={<AdminRoute><UsersPage /></AdminRoute>}
+            />
+            <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/automation" element={<Navigate to="/" replace />} />
+          </Route>
         </Route>
-      </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </ThemeProvider>
   )
 }
 
