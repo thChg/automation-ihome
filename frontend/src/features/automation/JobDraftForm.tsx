@@ -1,6 +1,18 @@
+import { RefreshCw } from 'lucide-react'
 import { useEffect, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
-import type { JobDraft } from './jobDraft'
 import { automationApi } from '../../api'
+import {
+  Button,
+  Input,
+  Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Textarea,
+} from '../../components/ui'
+import type { JobDraft } from './jobDraft'
 
 export type { JobDraft } from './jobDraft'
 
@@ -10,37 +22,67 @@ export function JobDraftForm({
   onSubmit,
   onCancel,
   submitLabel,
+  submitting = false,
   readOnly = false,
+  formId = 'job-draft-form',
+  hideActions = false,
 }: {
   draft: JobDraft
   setDraft: Dispatch<SetStateAction<JobDraft>>
   onSubmit: (event: FormEvent) => void
   onCancel: () => void
   submitLabel: string
+  submitting?: boolean
   readOnly?: boolean
+  formId?: string
+  hideActions?: boolean
 }) {
   const [zaloGroups, setZaloGroups] = useState<Array<{ groupId: string; name: string }>>([])
   const [zaloGroupsError, setZaloGroupsError] = useState('')
+  const [loadingGroups, setLoadingGroups] = useState(false)
 
   useEffect(() => {
     if (readOnly || draft.jobType !== 'ZALO_MESSAGING') return
 
     let active = true
     async function loadZaloGroups() {
+      setLoadingGroups(true)
       try {
         const response = await automationApi.listZaloGroups()
-        if (active) setZaloGroups(response.data.groups)
+        if (active) {
+          setZaloGroups(response.data.groups)
+          setZaloGroupsError('')
+        }
       } catch {
-        if (active) setZaloGroupsError('Không thể tải danh sách nhóm Zalo')
+        if (active) setZaloGroupsError('Không thể tải danh sách nhóm Zalo OA')
+      } finally {
+        if (active) setLoadingGroups(false)
       }
     }
 
     void loadZaloGroups()
-    return () => { active = false }
+    return () => {
+      active = false
+    }
   }, [draft.jobType, readOnly])
 
+  function reloadZaloGroups() {
+    setLoadingGroups(true)
+    void automationApi
+      .listZaloGroups()
+      .then((response) => {
+        setZaloGroups(response.data.groups)
+        setZaloGroupsError('')
+      })
+      .catch(() => setZaloGroupsError('Không thể tải danh sách nhóm Zalo OA'))
+      .finally(() => setLoadingGroups(false))
+  }
+
   function toggleZaloGroup(groupId: string) {
-    const selected = draft.recipientGroupIds.split(',').map((value) => value.trim()).filter(Boolean)
+    const selected = draft.recipientGroupIds
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean)
     const next = selected.includes(groupId)
       ? selected.filter((value) => value !== groupId)
       : [...selected, groupId]
@@ -48,72 +90,284 @@ export function JobDraftForm({
   }
 
   return (
-    <form className="job-draft-form" onSubmit={onSubmit}>
-      <fieldset className="job-form-section" disabled={readOnly}>
-        <legend>Thông tin job</legend>
-        <div className="job-form-grid">
-          <label>Tên job<input required value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></label>
-          <label>Loại job<select value={draft.jobType} onChange={(event) => setDraft((current) => ({ ...current, jobType: event.target.value as JobDraft['jobType'] }))}><option value="SEO_ARTICLE_GENERATION">Tạo bài viết SEO</option><option value="ZALO_MESSAGING">Gửi tin nhắn Zalo</option></select></label>
+    <form id={formId} className="space-y-5" onSubmit={onSubmit}>
+      <section className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Thông tin cơ bản</h3>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="job-name">Tên công việc</Label>
+            <Input
+              id="job-name"
+              required
+              disabled={readOnly}
+              placeholder="VD: Tạo bài SEO hàng ngày"
+              value={draft.name}
+              onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Loại công việc</Label>
+            <Select
+              disabled={readOnly}
+              value={draft.jobType}
+              onValueChange={(value) => setDraft((current) => ({ ...current, jobType: value as JobDraft['jobType'] }))}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="SEO_ARTICLE_GENERATION">Tạo bài viết SEO (Google Sheets)</SelectItem>
+                <SelectItem value="ZALO_MESSAGING">Gửi tin nhắn Zalo OA</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
-      </fieldset>
+      </section>
 
-      <fieldset className="job-form-section" disabled={readOnly}>
-        <legend>Lịch chạy</legend>
-        <div className="job-form-grid">
-          <label>Chu kỳ<select value={draft.scheduleType} onChange={(event) => setDraft((current) => ({ ...current, scheduleType: event.target.value as JobDraft['scheduleType'] }))}><option value="DAILY">Hàng ngày</option><option value="WEEKLY">Hàng tuần</option><option value="MONTHLY">Hàng tháng</option><option value="CRON">Cron expression</option></select></label>
+      <section className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Lịch chạy tự động</h3>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="space-y-1.5">
+            <Label>Chu kỳ</Label>
+            <Select
+              disabled={readOnly}
+              value={draft.scheduleType}
+              onValueChange={(value) =>
+                setDraft((current) => ({ ...current, scheduleType: value as JobDraft['scheduleType'] }))
+              }
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="DAILY">Hàng ngày</SelectItem>
+                <SelectItem value="WEEKLY">Hàng tuần</SelectItem>
+                <SelectItem value="MONTHLY">Hàng tháng</SelectItem>
+                <SelectItem value="CRON">Cron expression</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
           {draft.scheduleType === 'CRON' ? (
-            <label>Biểu thức Cron<input required placeholder="0 9 * * *" value={draft.cronExpression} onChange={(event) => setDraft((current) => ({ ...current, cronExpression: event.target.value }))} /></label>
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="job-cron">Biểu thức Cron</Label>
+              <Input
+                id="job-cron"
+                required
+                disabled={readOnly}
+                className="font-mono"
+                placeholder="0 9 * * *"
+                value={draft.cronExpression}
+                onChange={(event) => setDraft((current) => ({ ...current, cronExpression: event.target.value }))}
+              />
+            </div>
           ) : (
             <>
-              <label>Giờ chạy<input type="number" min="0" max="23" value={draft.hour} onChange={(event) => setDraft((current) => ({ ...current, hour: event.target.value }))} /></label>
-              <label>Phút chạy<input type="number" min="0" max="59" value={draft.minute} onChange={(event) => setDraft((current) => ({ ...current, minute: event.target.value }))} /></label>
+              <div className="space-y-1.5">
+                <Label htmlFor="job-hour">Giờ chạy (0–23)</Label>
+                <Input
+                  id="job-hour"
+                  type="number"
+                  min={0}
+                  max={23}
+                  disabled={readOnly}
+                  value={draft.hour}
+                  onChange={(event) => setDraft((current) => ({ ...current, hour: event.target.value }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="job-minute">Phút chạy (0–59)</Label>
+                <Input
+                  id="job-minute"
+                  type="number"
+                  min={0}
+                  max={59}
+                  disabled={readOnly}
+                  value={draft.minute}
+                  onChange={(event) => setDraft((current) => ({ ...current, minute: event.target.value }))}
+                />
+              </div>
             </>
           )}
         </div>
-      </fieldset>
+      </section>
 
       {draft.jobType === 'SEO_ARTICLE_GENERATION' ? (
-        <fieldset className="job-form-section" disabled={readOnly}>
-          <legend>Cấu hình SEO</legend>
-          <div className="job-form-grid">
-            <label>Google Spreadsheet ID<input required placeholder="1AbCdEf..." value={draft.spreadsheetId} onChange={(event) => setDraft((current) => ({ ...current, spreadsheetId: event.target.value }))} /></label>
-            <label>Tên sheet/tab<input required placeholder="Keywords" value={draft.sheetName} onChange={(event) => setDraft((current) => ({ ...current, sheetName: event.target.value }))} /></label>
-            <label>Chế độ xuất bản<select value={draft.publicationMode} onChange={(event) => setDraft((current) => ({ ...current, publicationMode: event.target.value as JobDraft['publicationMode'] }))}><option value="DRAFT">Bản nháp</option><option value="PUBLISH">Xuất bản ngay</option></select></label>
+        <section className="space-y-4 rounded-lg border border-border bg-muted/20 p-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Cấu hình Google Sheets &amp; Xuất bản</h3>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="job-sheet-id">Google Spreadsheet ID</Label>
+              <Input
+                id="job-sheet-id"
+                required
+                disabled={readOnly}
+                className="font-mono"
+                placeholder="1AbCdEf..."
+                value={draft.spreadsheetId}
+                onChange={(event) => setDraft((current) => ({ ...current, spreadsheetId: event.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="job-sheet-name">Tên sheet / tab</Label>
+              <Input
+                id="job-sheet-name"
+                required
+                disabled={readOnly}
+                placeholder="Keywords"
+                value={draft.sheetName}
+                onChange={(event) => setDraft((current) => ({ ...current, sheetName: event.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Chế độ xuất bản</Label>
+              <Select
+                disabled={readOnly}
+                value={draft.publicationMode}
+                onValueChange={(value) =>
+                  setDraft((current) => ({ ...current, publicationMode: value as JobDraft['publicationMode'] }))
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="DRAFT">Bản nháp (Khuyên dùng)</SelectItem>
+                  <SelectItem value="PUBLISH">Xuất bản ngay</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
-          <h3 className="job-form-subheading">Ánh xạ cột Google Sheets</h3>
-          <div className="job-form-grid job-column-grid">
-            <label>Cột từ khóa<input required value={draft.keywordColumn} onChange={(event) => setDraft((current) => ({ ...current, keywordColumn: event.target.value }))} /></label>
-            <label>Cột trạng thái<input required value={draft.statusColumn} onChange={(event) => setDraft((current) => ({ ...current, statusColumn: event.target.value }))} /></label>
-            <label>Cột tiêu đề bài viết<input required value={draft.titleColumn} onChange={(event) => setDraft((current) => ({ ...current, titleColumn: event.target.value }))} /></label>
-            <label>Cột URL bài viết<input required value={draft.urlColumn} onChange={(event) => setDraft((current) => ({ ...current, urlColumn: event.target.value }))} /></label>
-          </div>
-        </fieldset>
-      ) : (
-        <fieldset className="job-form-section" disabled={readOnly}>
-          <legend>Cấu hình Zalo</legend>
-          <div className="zalo-group-selector">
-            {!readOnly && <div className="zalo-group-header"><strong>Chọn nhóm Zalo GMF</strong><button type="button" className="job-action job-action-secondary" onClick={() => {
-              void automationApi.listZaloGroups().then((response) => setZaloGroups(response.data.groups)).catch(() => setZaloGroupsError('Không thể tải danh sách nhóm Zalo'))
-            }}>Tải lại</button></div>}
-            {!readOnly && zaloGroupsError && <p className="automation-error">{zaloGroupsError}</p>}
-            {!readOnly && zaloGroups.length === 0 && !zaloGroupsError && <p>Không tìm thấy nhóm hoặc đang tải danh sách.</p>}
-            {!readOnly && zaloGroups.length > 0 && (
-              <div className="zalo-group-list">
-                {zaloGroups.map((group) => {
-                  const selected = draft.recipientGroupIds.split(',').map((value) => value.trim()).includes(group.groupId)
-                  return <label className="zalo-group-option" key={group.groupId}><input type="checkbox" checked={selected} onChange={() => toggleZaloGroup(group.groupId)} /><span><strong>{group.name}</strong><small>{group.groupId}</small></span></label>
-                })}
+
+          <div className="space-y-2 border-t border-border pt-3">
+            <p className="text-xs font-medium text-muted-foreground">Ánh xạ tên cột trên Sheet</p>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="space-y-1">
+                <Label htmlFor="col-kw">Từ khóa</Label>
+                <Input
+                  id="col-kw"
+                  required
+                  disabled={readOnly}
+                  value={draft.keywordColumn}
+                  onChange={(event) => setDraft((current) => ({ ...current, keywordColumn: event.target.value }))}
+                />
               </div>
+              <div className="space-y-1">
+                <Label htmlFor="col-status">Trạng thái</Label>
+                <Input
+                  id="col-status"
+                  required
+                  disabled={readOnly}
+                  value={draft.statusColumn}
+                  onChange={(event) => setDraft((current) => ({ ...current, statusColumn: event.target.value }))}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="col-title">Tiêu đề</Label>
+                <Input
+                  id="col-title"
+                  required
+                  disabled={readOnly}
+                  value={draft.titleColumn}
+                  onChange={(event) => setDraft((current) => ({ ...current, titleColumn: event.target.value }))}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="col-url">URL bài viết</Label>
+                <Input
+                  id="col-url"
+                  required
+                  disabled={readOnly}
+                  value={draft.urlColumn}
+                  onChange={(event) => setDraft((current) => ({ ...current, urlColumn: event.target.value }))}
+                />
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section className="space-y-4 rounded-lg border border-border bg-muted/20 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Cấu hình Zalo OA</h3>
+            {!readOnly && (
+              <Button type="button" size="sm" variant="outline" loading={loadingGroups} onClick={reloadZaloGroups}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Tải lại nhóm
+              </Button>
             )}
-            <label>GMF group_id đã chọn<input required readOnly value={draft.recipientGroupIds} placeholder="Chọn ít nhất một nhóm Zalo ở trên" /></label>
           </div>
-          <div className="job-form-grid">
-            <label>Nội dung tin nhắn<textarea required placeholder="Nội dung gửi đến các nhóm Zalo" value={draft.messageText} onChange={(event) => setDraft((current) => ({ ...current, messageText: event.target.value }))} /></label>
+
+          {!readOnly && zaloGroupsError && (
+            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+              {zaloGroupsError}
+            </p>
+          )}
+
+          {!readOnly && zaloGroups.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {zaloGroups.map((group) => {
+                const selected = draft.recipientGroupIds
+                  .split(',')
+                  .map((value) => value.trim())
+                  .includes(group.groupId)
+                return (
+                  <label
+                    key={group.groupId}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-card p-2.5 text-xs hover:bg-muted/50"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      onChange={() => toggleZaloGroup(group.groupId)}
+                      className="h-4 w-4 accent-[#72a440]"
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-foreground">{group.name}</p>
+                      <p className="truncate font-mono text-[11px] text-muted-foreground">{group.groupId}</p>
+                    </div>
+                  </label>
+                )
+              })}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <Label htmlFor="job-zalo-ids">GMF Group IDs đã chọn</Label>
+            <Input
+              id="job-zalo-ids"
+              required
+              readOnly
+              className="font-mono"
+              placeholder="Chọn ít nhất một nhóm Zalo ở trên"
+              value={draft.recipientGroupIds}
+            />
           </div>
-        </fieldset>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="job-zalo-msg">Nội dung tin nhắn</Label>
+            <Textarea
+              id="job-zalo-msg"
+              required
+              disabled={readOnly}
+              rows={3}
+              placeholder="Nội dung gửi đến các nhóm Zalo"
+              value={draft.messageText}
+              onChange={(event) => setDraft((current) => ({ ...current, messageText: event.target.value }))}
+            />
+          </div>
+        </section>
       )}
 
-      {!readOnly && <div className="job-modal-actions"><button type="button" className="job-action job-action-secondary" onClick={onCancel}>Hủy</button><button type="submit" className="job-action job-action-primary">{submitLabel}</button></div>}
+      {!readOnly && !hideActions && (
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <Button type="button" variant="outline" disabled={submitting} onClick={onCancel}>
+            Hủy
+          </Button>
+          <Button type="submit" loading={submitting}>
+            {submitLabel}
+          </Button>
+        </div>
+      )}
     </form>
   )
 }
