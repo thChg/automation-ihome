@@ -8,6 +8,7 @@ import {
   classifyAndRankCandidates,
   classifyUrlIssue,
   computeGscPeriods,
+  evaluateImpactStatus,
   fetchGscDailySiteMetrics,
   fetchGscPageMetrics,
   fetchGscTopQueriesForUrl,
@@ -67,6 +68,197 @@ async function addTaskLog(
     INSERT INTO seo_task_logs (task_id, level, step_name, message, metadata, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
   `).bind(taskId, level, stepName, message, json(metadata), nowIso()).run()
+}
+
+export async function recordTrackedArticle(
+  db: D1Database,
+  input: {
+    executionId: number | null
+    wpPostId: number
+    url: string
+    title: string
+    focusKeyword: string | null
+    wpStatus: 'draft' | 'publish' | 'trash'
+  },
+): Promise<void> {
+  const ts = nowIso()
+  let normalized = input.url
+  if (input.wpStatus === 'publish') {
+    try {
+      normalized = normalizeSeoUrl(input.url)
+    } catch {
+      normalized = input.url
+    }
+  }
+  await db.prepare(`
+    INSERT INTO seo_tracked_articles
+      (execution_id, wp_post_id, url, title, focus_keyword, wp_status, last_synced_at, published_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(wp_post_id) DO UPDATE SET
+      execution_id = COALESCE(excluded.execution_id, seo_tracked_articles.execution_id),
+      url = excluded.url,
+      title = excluded.title,
+      focus_keyword = COALESCE(excluded.focus_keyword, seo_tracked_articles.focus_keyword),
+      wp_status = excluded.wp_status,
+      last_synced_at = excluded.last_synced_at
+  `).bind(
+    input.executionId,
+    input.wpPostId,
+    normalized,
+    input.title,
+    input.focusKeyword,
+    input.wpStatus,
+    ts,
+    ts,
+  ).run()
+}
+
+export async function syncDraftTrackedArticles(
+  db: D1Database,
+  wpAdapter: WordPressSeoAdapter,
+  limit = 10,
+): Promise<{ checked: number; promoted: number }> {
+  const rows = await db.prepare(`
+    SELECT id, wp_post_id, url, title
+    FROM seo_tracked_articles
+    WHERE wp_status != 'publish' AND wp_status != 'trash'
+    ORDER BY COALESCE(last_synced_at, published_at) ASC, id ASC
+    LIMIT ?
+  `).bind(Math.min(20, Math.max(1, limit))).all<{ id: number; wp_post_id: number; url: string; title: string }>()
+
+  let checked = 0
+  let promoted = 0
+  for (const row of rows.results) {
+    checked += 1
+    try {
+      const live = await wpAdapter.resolvePostStatusById(row.wp_post_id)
+      const ts = nowIso()
+      if (!live) {
+        await db.prepare(`UPDATE seo_tracked_articles SET last_synced_at = ? WHERE id = ?`).bind(ts, row.id).run()
+        continue
+      }
+      if (live.status === 'publish') {
+        let normalizedUrl = live.link
+        try {
+          normalizedUrl = normalizeSeoUrl(live.link)
+        } catch {
+          normalizedUrl = live.link
+        }
+        await db.prepare(`
+          UPDATE seo_tracked_articles
+          SET url = ?, title = COALESCE(NULLIF(?, ''), title), wp_status = 'publish', last_synced_at = ?, published_at = ?
+          WHERE id = ?
+        `).bind(normalizedUrl, live.title, ts, ts, row.id).run()
+        promoted += 1
+      } else {
+        const nextStatus = live.status === 'trash' ? 'trash' : 'draft'
+        await db.prepare(`
+          UPDATE seo_tracked_articles SET wp_status = ?, last_synced_at = ? WHERE id = ?
+        `).bind(nextStatus, ts, row.id).run()
+      }
+    } catch {
+      // non-blocking per article so one WP error never aborts GSC sync
+    }
+  }
+
+  return { checked, promoted }
+}
+
+function formatUtcIsoDate(date: Date): string {
+  const yyyy = date.getUTCFullYear()
+  const mm = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(date.getUTCDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
+export async function evaluatePending28DayImpacts(
+  db: D1Database,
+  accessToken: string,
+  siteUrl: string,
+  now = new Date(),
+  fetchPagesFn: typeof fetchGscPageMetrics = fetchGscPageMetrics,
+): Promise<{ evaluated: number; improved: number; declined: number; noChange: number }> {
+  const cutoffIso = new Date(now.getTime() - 28 * 24 * 60 * 60 * 1000).toISOString()
+  const rows = await db.prepare(`
+    SELECT id, url, applied_at, baseline_clicks, baseline_impressions, baseline_ctr, baseline_position
+    FROM seo_optimization_history
+    WHERE is_rolled_back = 0 AND impact_evaluated_at IS NULL AND applied_at <= ?
+    ORDER BY applied_at ASC
+    LIMIT 30
+  `).bind(cutoffIso).all<{
+    id: number
+    url: string
+    applied_at: string
+    baseline_clicks: number
+    baseline_impressions: number
+    baseline_ctr: number
+    baseline_position: number
+  }>()
+
+  let evaluated = 0
+  let improved = 0
+  let declined = 0
+  let noChange = 0
+  const maxEnd = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000)
+
+  for (const row of rows.results) {
+    const appliedDate = new Date(row.applied_at)
+    const startDate = new Date(appliedDate.getTime() + 1 * 24 * 60 * 60 * 1000)
+    const idealEnd = new Date(appliedDate.getTime() + 28 * 24 * 60 * 60 * 1000)
+    const endDate = idealEnd < maxEnd ? idealEnd : maxEnd
+    if (endDate <= startDate) continue
+
+    const gscRows = await fetchPagesFn(
+      accessToken,
+      siteUrl,
+      formatUtcIsoDate(startDate),
+      formatUtcIsoDate(endDate),
+      row.url,
+    )
+    const matched = gscRows.find((r) => {
+      try {
+        return normalizeSeoUrl(r.url) === normalizeSeoUrl(row.url)
+      } catch {
+        return r.url === row.url
+      }
+    }) || gscRows[0]
+
+    const post28d = matched
+      ? { clicks: matched.clicks, impressions: matched.impressions, ctr: matched.ctr, position: matched.position }
+      : { clicks: 0, impressions: 0, ctr: 0, position: 0 }
+
+    const status = evaluateImpactStatus(
+      {
+        clicks: Number(row.baseline_clicks || 0),
+        impressions: Number(row.baseline_impressions || 0),
+        ctr: Number(row.baseline_ctr || 0),
+        position: Number(row.baseline_position || 0),
+      },
+      post28d,
+    )
+
+    await db.prepare(`
+      UPDATE seo_optimization_history
+      SET post_28d_clicks = ?, post_28d_impressions = ?, post_28d_ctr = ?, post_28d_position = ?,
+          impact_status = ?, impact_evaluated_at = ?
+      WHERE id = ?
+    `).bind(
+      post28d.clicks,
+      post28d.impressions,
+      post28d.ctr,
+      post28d.position,
+      status,
+      now.toISOString(),
+      row.id,
+    ).run()
+
+    evaluated += 1
+    if (status === 'IMPROVED') improved += 1
+    else if (status === 'DECLINED') declined += 1
+    else noChange += 1
+  }
+
+  return { evaluated, improved, declined, noChange }
 }
 
 export async function acquireRunLock(
@@ -603,6 +795,39 @@ export async function executeSeoOptimizationRun(
       )
       taskIds = synced.taskIds
       periods = { ...periods, currentStart: synced.currentStart, currentEnd: synced.currentEnd }
+
+      // Step 2: Resolve pending draft articles from SeoArticleWorkflow (only when drafts exist)
+      const draftCount = await env.DB.prepare(`
+        SELECT COUNT(*) AS cnt FROM seo_tracked_articles WHERE wp_status != 'publish' AND wp_status != 'trash'
+      `).first<{ cnt: number }>()
+      if (Number(draftCount?.cnt || 0) > 0) {
+        await step.do('resolve-draft-tracked-articles', async () => {
+          try {
+            const wpAdapter = await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
+            return await syncDraftTrackedArticles(env.DB, wpAdapter, 10)
+          } catch {
+            return { checked: 0, promoted: 0 }
+          }
+        })
+      }
+
+      // Step 3: Evaluate 28-day impacts on eligible history records
+      if (ctx.config.siteUrl) {
+        await step.do('evaluate-28d-impacts', async () => {
+          try {
+            const token = await (deps.getGoogleToken || defaultGetGoogleToken)(env)
+            return await evaluatePending28DayImpacts(
+              env.DB,
+              token,
+              ctx.config.siteUrl,
+              deps.now ? deps.now() : new Date(),
+              deps.fetchPageMetrics || fetchGscPageMetrics,
+            )
+          } catch {
+            return { evaluated: 0, improved: 0, declined: 0, noChange: 0 }
+          }
+        })
+      }
     }
 
     for (const taskId of taskIds) {
