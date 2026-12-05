@@ -44,6 +44,7 @@ describe('URL normalization & unsupported filtering', () => {
 describe('Flatsome and FAQ detectors', () => {
   it('detects Flatsome UX Builder shortcodes case-insensitively', () => {
     expect(hasFlatsomeShortcodes('[SECTION bg="1"][ux_banner]Hi[/ux_banner][/SECTION]')).toBe(true)
+    expect(hasFlatsomeShortcodes('[ux_banner]Standalone[/ux_banner]')).toBe(true)
     expect(hasFlatsomeShortcodes('[row][col span="6"]x[/col][/row]')).toBe(true)
     expect(hasFlatsomeShortcodes('<h2>Bài viết chuẩn</h2><p>Nội dung sạch</p>')).toBe(false)
   })

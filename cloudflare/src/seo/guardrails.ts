@@ -19,7 +19,7 @@ const UNSUPPORTED_PREFIXES = [
   '/page/',
 ]
 
-const FLATSOME_SHORTCODE_RE = /\[(section|ux_|row|col)\b/i
+const FLATSOME_SHORTCODE_RE = /\[(section\b|ux_[a-z0-9_]*\b|row\b|col\b)/i
 const EXISTING_FAQ_HEADING_RE = /<h2\b[^>]*>[\s\S]*?câu\s+hỏi\s+thường\s+gặp[\s\S]*?<\/h2>/i
 const FAQ_MARKER_START = '<!-- ihome-seo-faq:start -->'
 const FAQ_MARKER_END = '<!-- ihome-seo-faq:end -->'
