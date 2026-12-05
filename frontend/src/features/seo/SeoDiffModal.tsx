@@ -159,7 +159,12 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
                     {seoTitle.length}/60{titleHasAmp ? ' · Cấm &' : ''}
                   </span>
                 </div>
-                <Input id="diff-seo-title" value={seoTitle} onChange={(e) => setSeoTitle(e.target.value)} />
+                <Input
+                  id="diff-seo-title"
+                  disabled={task.status === 'APPLIED'}
+                  value={seoTitle}
+                  onChange={(e) => setSeoTitle(e.target.value)}
+                />
               </div>
 
               <div className="space-y-1.5">
@@ -169,7 +174,13 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
                     {seoDescription.length}/155{descHasAmp ? ' · CẤM dấu &' : ''}
                   </span>
                 </div>
-                <Textarea id="diff-seo-desc" rows={3} value={seoDescription} onChange={(e) => setSeoDescription(e.target.value)} />
+                <Textarea
+                  id="diff-seo-desc"
+                  rows={3}
+                  disabled={task.status === 'APPLIED'}
+                  value={seoDescription}
+                  onChange={(e) => setSeoDescription(e.target.value)}
+                />
               </div>
 
               {isProduct && (
@@ -192,9 +203,11 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <button
                           type="button"
+                          aria-pressed={faqMode === 'none'}
+                          disabled={task.status === 'APPLIED'}
                           onClick={() => setFaqMode('none')}
                           className={cn(
-                            'rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer',
+                            'rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer disabled:opacity-50',
                             faqMode === 'none'
                               ? 'border-primary bg-primary/10 font-medium text-foreground'
                               : 'border-border bg-muted/30 text-muted-foreground hover:bg-muted',
@@ -204,7 +217,8 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
                         </button>
                         <button
                           type="button"
-                          disabled={!canEditFaq}
+                          aria-pressed={faqMode === 'replace'}
+                          disabled={!canEditFaq || task.status === 'APPLIED'}
                           onClick={() => setFaqMode('replace')}
                           className={cn(
                             'rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer disabled:opacity-50',
@@ -224,8 +238,8 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
                         <p className="text-[11px] text-muted-foreground">Bọc marker để hỗ trợ 1-Click Rollback nguyên vẹn</p>
                       </div>
                       <Switch
-                        checked={faqMode === 'append'}
-                        disabled={!canEditFaq}
+                        checked={canEditFaq && faqMode === 'append'}
+                        disabled={!canEditFaq || task.status === 'APPLIED'}
                         onCheckedChange={(checked) => setFaqMode(checked ? 'append' : 'none')}
                       />
                     </div>
@@ -236,6 +250,7 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
                     <Textarea
                       id="diff-faq-html"
                       rows={4}
+                      disabled={task.status === 'APPLIED'}
                       className="font-mono text-xs"
                       placeholder="<h2>Câu hỏi thường gặp</h2>..."
                       value={faqHtml}

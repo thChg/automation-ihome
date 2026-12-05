@@ -33,7 +33,7 @@ export function UsersPage() {
   const [users, setUsers] = useState<ManagedUser[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [busyId, setBusyId] = useState<number | null>(null)
+  const [busyAction, setBusyAction] = useState<{ id: number; action: 'approve' | 'reject' | 'delete' } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ManagedUser | null>(null)
 
   async function refreshUsers(silent = false) {
@@ -68,7 +68,7 @@ export function UsersPage() {
   }, [])
 
   async function handleApprove(target: ManagedUser) {
-    setBusyId(target.id)
+    setBusyAction({ id: target.id, action: 'approve' })
     try {
       await usersApi.approve(target.id)
       toast.success(`Đã phê duyệt tài khoản ${target.email}`)
@@ -76,12 +76,12 @@ export function UsersPage() {
     } catch (err) {
       toast.error(extractApiError(err, 'Không thể phê duyệt tài khoản'))
     } finally {
-      setBusyId(null)
+      setBusyAction(null)
     }
   }
 
   async function handleReject(target: ManagedUser) {
-    setBusyId(target.id)
+    setBusyAction({ id: target.id, action: 'reject' })
     try {
       await usersApi.reject(target.id)
       toast.success(`Đã từ chối yêu cầu của ${target.email}`)
@@ -89,13 +89,13 @@ export function UsersPage() {
     } catch (err) {
       toast.error(extractApiError(err, 'Không thể từ chối tài khoản'))
     } finally {
-      setBusyId(null)
+      setBusyAction(null)
     }
   }
 
   async function confirmDelete() {
     if (!deleteTarget) return
-    setBusyId(deleteTarget.id)
+    setBusyAction({ id: deleteTarget.id, action: 'delete' })
     try {
       await usersApi.remove(deleteTarget.id)
       toast.success(`Đã xóa tài khoản ${deleteTarget.email}`)
@@ -104,7 +104,7 @@ export function UsersPage() {
     } catch (err) {
       toast.error(extractApiError(err, 'Không thể xóa người dùng'))
     } finally {
-      setBusyId(null)
+      setBusyAction(null)
     }
   }
 
@@ -162,7 +162,9 @@ export function UsersPage() {
               </TableHeader>
               <TableBody>
                 {users.map((managedUser) => {
-                  const isBusy = busyId === managedUser.id
+                  const isBusy = busyAction?.id === managedUser.id
+                  const isApproving = isBusy && busyAction?.action === 'approve'
+                  const isRejecting = isBusy && busyAction?.action === 'reject'
                   return (
                     <TableRow key={managedUser.id}>
                       <TableCell className="font-medium text-foreground">{managedUser.email}</TableCell>
@@ -185,7 +187,8 @@ export function UsersPage() {
                               <>
                                 <Button
                                   size="sm"
-                                  loading={isBusy}
+                                  loading={isApproving}
+                                  disabled={isBusy}
                                   onClick={() => void handleApprove(managedUser)}
                                 >
                                   <Check className="h-3.5 w-3.5" />
@@ -194,6 +197,7 @@ export function UsersPage() {
                                 <Button
                                   size="sm"
                                   variant="outline"
+                                  loading={isRejecting}
                                   disabled={isBusy}
                                   onClick={() => void handleReject(managedUser)}
                                 >
@@ -233,7 +237,7 @@ export function UsersPage() {
         description={`Bạn chắc chắn muốn xóa tài khoản ${deleteTarget?.email ?? ''}? Hành động này không thể hoàn tác.`}
         confirmLabel="Xóa tài khoản"
         variant="destructive"
-        loading={deleteTarget !== null && busyId === deleteTarget.id}
+        loading={deleteTarget !== null && busyAction?.id === deleteTarget.id && busyAction.action === 'delete'}
         onConfirm={confirmDelete}
       />
     </div>

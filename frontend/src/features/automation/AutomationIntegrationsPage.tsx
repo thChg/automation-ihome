@@ -140,6 +140,30 @@ export function AutomationIntegrationsPage() {
   const savedGscSiteUrl =
     typeof googleRow?.config?.gscSiteUrl === 'string' ? googleRow.config.gscSiteUrl : ''
 
+  function openDrawer(key: Exclude<ActiveDrawer, null>) {
+    if (key === 'wordpress') {
+      setWordPress({
+        siteUrl: String(wpRow?.config?.siteUrl || ''),
+        username: String(wpRow?.config?.username || ''),
+        applicationPassword: '',
+      })
+    } else if (key === 'ai') {
+      setAi({
+        baseUrl: String(aiRow?.config?.baseUrl || 'https://api.openai.com/v1'),
+        model: String(aiRow?.config?.model || 'gpt-4o-mini'),
+      })
+    } else if (key === 'zalo') {
+      setZalo({
+        oaId: String(zaloRow?.config?.oaId || ''),
+        groupId: '',
+        message: '',
+      })
+    } else if (key === 'google') {
+      setSelectedGscSite(savedGscSiteUrl)
+    }
+    setActiveDrawer(key)
+  }
+
   async function connectGoogle() {
     setBusyAction('google-auth')
     try {
@@ -159,8 +183,8 @@ export function AutomationIntegrationsPage() {
       const hasSaved = response.data.sites.some((s) => s.siteUrl === savedGscSiteUrl)
       if (hasSaved) {
         setSelectedGscSite(savedGscSiteUrl)
-      } else if (!selectedGscSite && response.data.sites.length > 0) {
-        setSelectedGscSite(response.data.sites[0].siteUrl)
+      } else if (!response.data.sites.some((s) => s.siteUrl === selectedGscSite)) {
+        setSelectedGscSite(response.data.sites[0]?.siteUrl ?? '')
       }
       toast.success(`Đã tải ${response.data.sites.length} Search Console properties`)
     } catch (err) {
@@ -279,6 +303,12 @@ export function AutomationIntegrationsPage() {
     try {
       await automationApi.disconnectIntegration(disconnectTarget)
       toast.success(`Đã ngắt kết nối ${disconnectTarget}`)
+      if (disconnectTarget === 'GOOGLE') {
+        setGscSites([])
+        setGoogleSheets([])
+        setSelectedGscSite('')
+        setGoogleSpreadsheet('')
+      }
       setDisconnectTarget(null)
       setActiveDrawer(null)
       await refreshIntegrations()
@@ -368,7 +398,7 @@ export function AutomationIntegrationsPage() {
                   <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
                     {item.icon}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
                     {item.warning && (
                       <Badge variant="warning">
                         <AlertTriangle className="h-3 w-3" />
@@ -405,7 +435,7 @@ export function AutomationIntegrationsPage() {
                 ) : (
                   <span className="text-xs text-muted-foreground">Chưa thiết lập</span>
                 )}
-                <Button size="sm" variant="outline" onClick={() => setActiveDrawer(item.key)}>
+                <Button size="sm" variant="outline" onClick={() => openDrawer(item.key)}>
                   <Settings2 className="h-3.5 w-3.5" />
                   Cấu hình
                 </Button>
@@ -619,6 +649,7 @@ export function AutomationIntegrationsPage() {
                 <Label htmlFor="ai-url">API Base URL</Label>
                 <Input
                   id="ai-url"
+                  type="url"
                   required
                   className="font-mono"
                   value={ai.baseUrl}

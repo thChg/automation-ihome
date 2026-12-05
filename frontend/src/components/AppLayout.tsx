@@ -14,7 +14,7 @@ import { useState, type ReactNode } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth, useTheme } from '../context'
 import { cn } from '../lib/utils'
-import { Button, Sheet, SheetContent, SheetHeader, SheetTitle } from './ui'
+import { Button, Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from './ui'
 
 interface NavItem {
   to: string
@@ -108,6 +108,7 @@ export function AppLayout() {
               size={collapsed ? 'icon' : 'sm'}
               className={cn(!collapsed && 'flex-1 justify-start text-muted-foreground')}
               onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
               title={theme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
             >
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -188,6 +189,7 @@ export function AppLayout() {
                 </span>
                 <span>iHome Automation</span>
               </SheetTitle>
+              <SheetDescription className="sr-only">Menu điều hướng chính</SheetDescription>
             </SheetHeader>
             <div className="flex-1 p-4">{renderNavLinks(false, () => setMobileOpen(false))}</div>
           </SheetContent>

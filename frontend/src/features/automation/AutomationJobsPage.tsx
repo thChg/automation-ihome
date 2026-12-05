@@ -398,7 +398,12 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
                               </Button>
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
-                                  <Button size="icon-sm" variant="ghost" aria-label={`Tùy chọn cho ${job.name}`}>
+                                  <Button
+                                    size="icon-sm"
+                                    variant="ghost"
+                                    disabled={isBusy}
+                                    aria-label={`Tùy chọn cho ${job.name}`}
+                                  >
                                     <MoreHorizontal className="h-4 w-4" />
                                   </Button>
                                 </DropdownMenuTrigger>

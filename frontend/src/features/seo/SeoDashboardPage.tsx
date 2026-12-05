@@ -15,7 +15,7 @@ import {
   Sparkles,
   Target,
 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import {
   automationApi,
@@ -69,6 +69,7 @@ import { cn, extractApiError, formatDateVi, formatNumber } from '../../lib/utils
 import { SeoDiffModal } from './SeoDiffModal'
 import { SeoHistoryDiffModal } from './SeoHistoryDiffModal'
 import { SeoTrendChart } from './SeoTrendChart'
+import { parseSeoQuickSettings } from './seo-validation'
 
 function taskStatusBadge(status: SeoUrlTask['status']) {
   if (status === 'APPLIED') return <Badge variant="success">APPLIED</Badge>
@@ -109,46 +110,46 @@ export function SeoDashboardPage() {
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [modalError, setModalError] = useState('')
 
-  const syncSettingsDraft = useCallback((cfg: SeoConfigResponse) => {
-    setDraftAutoApply(cfg.config.autoApplyMeta)
-    setDraftMaxUrls(String(cfg.config.maxUrlsPerRun))
-    setDraftMinConf(String(cfg.config.minConfidenceScore))
-    setDraftZaloIds(cfg.config.notifyZaloGroupIds)
-  }, [])
+  const openSettingsDrawer = useCallback(() => {
+    if (configRes) {
+      setDraftAutoApply(configRes.config.autoApplyMeta)
+      setDraftMaxUrls(String(configRes.config.maxUrlsPerRun))
+      setDraftMinConf(String(configRes.config.minConfidenceScore))
+      setDraftZaloIds(configRes.config.notifyZaloGroupIds)
+    }
+    setSettingsOpen(true)
+  }, [configRes])
 
-  const loadAll = useCallback(
-    async (targetDays: number, preferredRunId?: number | null) => {
-      try {
-        const [cfg, ov, runList, histList, artList] = await Promise.all([
-          seoApi.getConfig(),
-          seoApi.getOverview(targetDays),
-          seoApi.listRuns(),
-          seoApi.listHistory(),
-          seoApi.listTrackedArticles(),
-        ])
-        setConfigRes(cfg.data)
-        syncSettingsDraft(cfg.data)
-        setOverview(ov.data)
-        setRuns(runList.data)
-        setHistory(histList.data)
-        setArticles(artList.data)
+  const loadAll = useCallback(async (targetDays: number, preferredRunId?: number | null) => {
+    try {
+      const [cfg, ov, runList, histList, artList] = await Promise.all([
+        seoApi.getConfig(),
+        seoApi.getOverview(targetDays),
+        seoApi.listRuns(),
+        seoApi.listHistory(),
+        seoApi.listTrackedArticles(),
+      ])
+      setConfigRes(cfg.data)
+      setOverview(ov.data)
+      setRuns(runList.data)
+      setHistory(histList.data)
+      setArticles(artList.data)
 
-        const nextRunId = preferredRunId ?? runList.data[0]?.id ?? null
-        setSelectedRunId(nextRunId)
-        if (nextRunId) {
-          const detail = await seoApi.getRun(nextRunId)
-          setRunDetail(detail.data)
-        } else {
-          setRunDetail(null)
-        }
-      } catch (err) {
-        toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
-      } finally {
-        setLoading(false)
+      const hasPreferred = preferredRunId != null && runList.data.some((r) => r.id === preferredRunId)
+      const nextRunId = hasPreferred ? preferredRunId : (runList.data[0]?.id ?? null)
+      setSelectedRunId(nextRunId)
+      if (nextRunId) {
+        const detail = await seoApi.getRun(nextRunId)
+        setRunDetail(detail.data)
+      } else {
+        setRunDetail(null)
       }
-    },
-    [syncSettingsDraft],
-  )
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -156,14 +157,13 @@ export function SeoDashboardPage() {
       try {
         const [cfg, ov, runList, histList, artList] = await Promise.all([
           seoApi.getConfig(),
-          seoApi.getOverview(days),
+          seoApi.getOverview(28),
           seoApi.listRuns(),
           seoApi.listHistory(),
           seoApi.listTrackedArticles(),
         ])
         if (!active) return
         setConfigRes(cfg.data)
-        syncSettingsDraft(cfg.data)
         setOverview(ov.data)
         setRuns(runList.data)
         setHistory(histList.data)
@@ -186,7 +186,17 @@ export function SeoDashboardPage() {
     return () => {
       active = false
     }
-  }, [days, syncSettingsDraft])
+  }, [])
+
+  async function handleChangeDays(nextDays: number) {
+    setDays(nextDays)
+    try {
+      const ov = await seoApi.getOverview(nextDays)
+      setOverview(ov.data)
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể tải biểu đồ xu hướng SEO'))
+    }
+  }
 
   useEffect(() => {
     automationApi
@@ -212,7 +222,6 @@ export function SeoDashboardPage() {
     try {
       const updated = await seoApi.updateConfig({ dryRun: checked })
       setConfigRes(updated.data)
-      syncSettingsDraft(updated.data)
       toast.success(
         checked
           ? 'Đã BẬT Dry-Run (cả bấm tay và lịch Cron chỉ chạy thử, chưa ghi WordPress)'
@@ -225,17 +234,22 @@ export function SeoDashboardPage() {
     }
   }
 
-  async function saveQuickSettings() {
+  async function saveQuickSettings(event: FormEvent) {
+    event.preventDefault()
+    const parsed = parseSeoQuickSettings(draftMaxUrls, draftMinConf)
+    if (!parsed.ok) {
+      toast.error(parsed.error)
+      return
+    }
     setBusyAction('save-settings')
     try {
       const updated = await seoApi.updateConfig({
         autoApplyMeta: draftAutoApply,
-        maxUrlsPerRun: Number(draftMaxUrls),
-        minConfidenceScore: Number(draftMinConf),
+        maxUrlsPerRun: parsed.maxUrlsPerRun,
+        minConfidenceScore: parsed.minConfidenceScore,
         notifyZaloGroupIds: draftZaloIds,
       })
       setConfigRes(updated.data)
-      syncSettingsDraft(updated.data)
       setSettingsOpen(false)
       toast.success('Đã lưu cấu hình Job SEO chính')
     } catch (err) {
@@ -435,7 +449,7 @@ export function SeoDashboardPage() {
               size="icon"
               aria-label="Cài đặt Job SEO"
               title="Cài đặt nhanh Job SEO"
-              onClick={() => setSettingsOpen(true)}
+              onClick={openSettingsDrawer}
             >
               <SlidersHorizontal className="h-4 w-4" />
             </Button>
@@ -502,7 +516,7 @@ export function SeoDashboardPage() {
       )}
 
       {/* Recharts Trend Chart */}
-      <SeoTrendChart series={overview?.dailySeries || []} days={days} onChangeDays={setDays} />
+      <SeoTrendChart series={overview?.dailySeries || []} days={days} onChangeDays={(next) => void handleChangeDays(next)} />
 
       {/* Main Operations Card with Compact Impact Strip + 3 Tabs */}
       <Card>
@@ -861,83 +875,89 @@ export function SeoDashboardPage() {
               Lịch kế tiếp: {formatDateVi(configRes?.nextExecutionAt, true)} ({configRes?.timezone || 'Asia/Ho_Chi_Minh'})
             </SheetDescription>
           </SheetHeader>
-          <SheetBody className="space-y-5">
-            <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/30 p-3.5">
-              <div>
-                <p className="text-sm font-medium text-foreground">Tự động áp dụng SEO Meta</p>
-                <p className="text-xs text-muted-foreground">
-                  Chỉ có hiệu lực khi tắt Dry-Run và đề xuất đạt 100% Guardrail
-                </p>
-              </div>
-              <Switch checked={draftAutoApply} onCheckedChange={setDraftAutoApply} />
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="seo-max-urls">Số URL tối đa / đợt (1–20)</Label>
-                <Input
-                  id="seo-max-urls"
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={draftMaxUrls}
-                  onChange={(e) => setDraftMaxUrls(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="seo-min-conf">Ngưỡng tự tin AI (0–100)</Label>
-                <Input
-                  id="seo-min-conf"
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={draftMinConf}
-                  onChange={(e) => setDraftMinConf(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2.5">
-              <Label>Nhóm Zalo OA nhận báo cáo tóm tắt</Label>
-              {zaloGroups.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
-                  Chưa kết nối Zalo OA hoặc chưa tải được danh sách nhóm GMF.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {zaloGroups.map((group) => {
-                    const checked = draftZaloIds.includes(group.groupId)
-                    return (
-                      <label
-                        key={group.groupId}
-                        className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-card p-2.5 text-xs hover:bg-muted/40"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) =>
-                            setDraftZaloIds((prev) =>
-                              e.target.checked
-                                ? [...prev, group.groupId]
-                                : prev.filter((id) => id !== group.groupId),
-                            )
-                          }
-                          className="h-4 w-4 accent-[#72a440]"
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate font-medium text-foreground">{group.name}</p>
-                          <p className="truncate font-mono text-[11px] text-muted-foreground">{group.groupId}</p>
-                        </div>
-                      </label>
-                    )
-                  })}
+          <SheetBody>
+            <form id="seo-settings-form" className="space-y-5" onSubmit={saveQuickSettings}>
+              <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/30 p-3.5">
+                <div>
+                  <p className="text-sm font-medium text-foreground">Tự động áp dụng SEO Meta</p>
+                  <p className="text-xs text-muted-foreground">
+                    Chỉ có hiệu lực khi tắt Dry-Run và đề xuất đạt 100% Guardrail
+                  </p>
                 </div>
-              )}
-            </div>
+                <Switch checked={draftAutoApply} onCheckedChange={setDraftAutoApply} />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="seo-max-urls">Số URL tối đa / đợt (1–20)</Label>
+                  <Input
+                    id="seo-max-urls"
+                    type="number"
+                    required
+                    min={1}
+                    max={20}
+                    step={1}
+                    value={draftMaxUrls}
+                    onChange={(e) => setDraftMaxUrls(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="seo-min-conf">Ngưỡng tự tin AI (0–100)</Label>
+                  <Input
+                    id="seo-min-conf"
+                    type="number"
+                    required
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={draftMinConf}
+                    onChange={(e) => setDraftMinConf(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <Label>Nhóm Zalo OA nhận báo cáo tóm tắt</Label>
+                {zaloGroups.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
+                    Chưa kết nối Zalo OA hoặc chưa tải được danh sách nhóm GMF.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {zaloGroups.map((group) => {
+                      const checked = draftZaloIds.includes(group.groupId)
+                      return (
+                        <label
+                          key={group.groupId}
+                          className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-card p-2.5 text-xs hover:bg-muted/40"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setDraftZaloIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, group.groupId]
+                                  : prev.filter((id) => id !== group.groupId),
+                              )
+                            }
+                            className="h-4 w-4 accent-[#72a440]"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-foreground">{group.name}</p>
+                            <p className="truncate font-mono text-[11px] text-muted-foreground">{group.groupId}</p>
+                          </div>
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            </form>
           </SheetBody>
           <SheetFooter>
             <Button variant="outline" onClick={() => setSettingsOpen(false)}>Hủy</Button>
-            <Button loading={busyAction === 'save-settings'} onClick={() => void saveQuickSettings()}>
+            <Button type="submit" form="seo-settings-form" loading={busyAction === 'save-settings'}>
               Lưu cài đặt
             </Button>
           </SheetFooter>
