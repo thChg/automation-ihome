@@ -1,0 +1,706 @@
+.automation-page {
+  width: min(1100px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 40px 0;
+  text-align: left;
+}
+
+.automation-heading h1 {
+  margin: 4px 0 24px;
+  font-size: 36px;
+}
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.metric-card {
+  min-height: 110px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-sizing: border-box;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.metric-card span {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.metric-card strong {
+  color: var(--text-h);
+  font-size: 32px;
+}
+
+.automation-panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+
+.automation-panel {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 18px;
+}
+
+.automation-panel h2 {
+  margin: 0 0 12px;
+}
+
+.automation-list-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.automation-list-row p {
+  margin-top: 3px;
+  font-size: 13px;
+}
+
+.automation-list-row time {
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.job-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.job-action {
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 9px;
+  padding: 0 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background 150ms ease,
+    transform 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.job-action:hover {
+  transform: translateY(-1px);
+}
+
+.job-action:active {
+  transform: translateY(0);
+}
+
+.job-action-primary {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 6px 14px rgb(114 164 64 / 20%);
+}
+
+.job-action-primary:hover {
+  filter: brightness(0.96);
+  box-shadow: 0 8px 18px rgb(114 164 64 / 28%);
+}
+
+.job-action-secondary {
+  border: 1px solid var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.job-action-secondary:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+.job-action-status {
+  border: 1px solid var(--border);
+  background: var(--social-bg);
+  color: var(--text-h);
+}
+
+.job-action-status:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.job-action-danger {
+  border: 1px solid #dc2626;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.job-action-danger:hover {
+  background: #dc2626;
+  color: #fff;
+}
+
+.job-action-danger:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.automation-error {
+  color: #ef4444;
+}
+
+.integration-status-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.integration-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.integration-status p,
+.integration-grid label,
+.integration-grid p {
+  color: var(--text);
+}
+
+.integration-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.integration-grid form,
+.integration-grid section {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+.integration-grid label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.integration-grid input {
+  min-height: 40px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--bg);
+  color: var(--text-h);
+}
+
+.integration-grid button,
+.integration-status button {
+  min-height: 38px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+
+.integration-grid button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.configuration-list {
+  display: grid;
+  gap: 10px;
+}
+
+.configuration-item {
+  min-height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 16px;
+  background: var(--bg);
+  color: var(--text-h);
+  text-align: left;
+  cursor: pointer;
+}
+
+.configuration-item:hover {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.configuration-item p {
+  margin: 4px 0 0;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.configuration-item > span {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.configuration-modal {
+  width: min(680px, calc(100vw - 48px));
+}
+
+.configuration-form {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.configuration-form label {
+  display: grid;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.configuration-form input {
+  min-height: 40px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--bg);
+  color: var(--text-h);
+}
+
+.configuration-form button {
+  min-height: 40px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+
+.configuration-form button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.automation-success {
+  color: #16803c;
+}
+
+.automation-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.job-create-button {
+  min-height: 42px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 0 16px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 6px 14px rgb(114 164 64 / 20%);
+  transition:
+    transform 150ms ease,
+    box-shadow 150ms ease,
+    filter 150ms ease;
+}
+
+.job-create-button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 18px rgb(114 164 64 / 28%);
+  filter: brightness(0.96);
+}
+
+.job-draft-form,
+.job-create-form {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.job-draft-form {
+  grid-template-columns: 1fr;
+}
+
+.job-form-section {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin: 0;
+  padding: 14px;
+}
+
+.job-form-section legend {
+  padding: 0 7px;
+  color: var(--text-h);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.job-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.job-form-subheading {
+  margin: 4px 0 0;
+  color: var(--text-h);
+  font-size: 13px;
+}
+
+.zalo-group-selector {
+  display: grid;
+  gap: 10px;
+}
+
+.zalo-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.zalo-group-list {
+  max-height: 220px;
+  display: grid;
+  gap: 8px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.zalo-group-option {
+  min-height: 48px;
+  display: flex !important;
+  grid-template-columns: none !important;
+  align-items: center;
+  gap: 10px !important;
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.zalo-group-option:hover {
+  background: var(--accent-bg);
+}
+
+.zalo-group-option input {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  accent-color: var(--accent);
+}
+
+.zalo-group-option span {
+  display: grid;
+  gap: 2px;
+}
+
+.zalo-group-option small {
+  color: var(--text);
+  font-family: monospace;
+  font-weight: 500;
+}
+
+.job-column-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.job-draft-form label,
+.job-config-grid label {
+  display: grid;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.job-draft-form input,
+.job-draft-form select,
+.job-draft-form textarea {
+  min-height: 40px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--bg);
+  color: var(--text-h);
+}
+
+.job-draft-form textarea {
+  min-height: 90px;
+  resize: vertical;
+}
+
+.job-config-grid {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.job-create-form > .job-create-button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.automation-jobs-component {
+  margin-top: 24px;
+}
+
+.job-toolbar {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) 180px 180px;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.job-toolbar input,
+.job-toolbar select {
+  min-height: 40px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--bg);
+  color: var(--text-h);
+}
+
+.job-list-item {
+  border: none;
+  border-radius: 8px;
+  padding: 14px 12px;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.job-list-item:hover {
+  background: var(--accent-bg);
+}
+
+.job-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(0 0 0 / 45%);
+}
+
+.job-modal {
+  width: min(620px, calc(100vw - 48px));
+  max-height: calc(100svh - 48px);
+  overflow: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 20px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+
+.job-create-modal {
+  width: min(760px, calc(100vw - 48px));
+}
+
+.job-modal header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.job-modal header button {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--social-bg);
+  color: var(--text-h);
+  font-size: 22px;
+  cursor: pointer;
+}
+
+.job-modal dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.job-modal dl div {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+}
+
+.job-modal dt {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.job-modal dd {
+  margin: 4px 0 0;
+  color: var(--text-h);
+  font-weight: 700;
+}
+
+.job-edit-form,
+.job-modal-actions {
+  display: grid;
+  gap: 12px;
+}
+
+.job-edit-form {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 16px;
+}
+
+.job-edit-form label {
+  display: grid;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.job-edit-form input,
+.job-edit-form select,
+.job-edit-form textarea {
+  min-height: 42px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: var(--bg);
+  color: var(--text-h);
+}
+
+.job-edit-form textarea {
+  min-height: 90px;
+  resize: vertical;
+}
+
+.job-edit-form .job-config-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.job-modal-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.job-modal-close {
+  transition:
+    border-color 150ms ease,
+    color 150ms ease,
+    background 150ms ease;
+}
+
+.job-modal-close:hover {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  background: var(--accent-bg) !important;
+}
+
+.job-modal pre {
+  max-height: 180px;
+  overflow: auto;
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--social-bg);
+  color: var(--text-h);
+  white-space: pre-wrap;
+}
+
+@media (max-width: 900px) {
+  .metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .automation-panels,
+  .integration-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .integration-status-grid,
+  .job-create-form,
+  .job-draft-form,
+  .job-form-grid,
+  .job-column-grid,
+  .job-config-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .job-toolbar {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .job-search {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 640px) {
+  .integration-status-grid,
+  .job-create-form,
+  .job-draft-form,
+  .job-config-grid,
+  .job-edit-form,
+  .job-edit-form .job-config-grid,
+  .job-modal dl,
+  .job-toolbar {
+    grid-template-columns: 1fr;
+  }
+
+  .job-toolbar {
+    grid-template-columns: 1fr;
+  }
+
+  .job-search {
+    grid-column: auto;
+  }
+
+  .job-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .automation-list-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
