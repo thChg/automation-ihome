@@ -290,8 +290,50 @@ describe('SEO routes (Phase 1)', () => {
     expect(Date.now() - new Date(activeRun.started_at).getTime()).toBeLessThan(60_000)
 
     const liveDetailRes = await app.fetch(new Request('http://localhost/api/automation/seo/runs/1'), env)
-    const liveDetail = (await liveDetailRes.json()) as { processedUrls: number; totalTokens: number }
+    const liveDetail = (await liveDetailRes.json()) as {
+      processedUrls: number
+      totalTokens: number
+      currentStep: string
+      steps: Array<{ key: string; status: string }>
+    }
     expect(liveDetail.processedUrls).toBe(1)
     expect(liveDetail.totalTokens).toBe(550)
+    expect(liveDetail.currentStep).toBe('PROCESS_URLS')
+    expect(liveDetail.steps.length).toBe(5)
+  })
+
+  it('POST /runs initializes step progress and GET /runs/:id exposes errorDetails on failed runs', async () => {
+    const { db, sqlite } = createTestD1()
+    const wfCreate = vi.fn(async () => ({ id: 'wf-init' }))
+    const { app, env } = buildTestApp(db, wfCreate)
+
+    const createRes = await app.fetch(
+      new Request('http://localhost/api/automation/seo/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'SYNC_AND_OPTIMIZE' }),
+      }),
+      env,
+    )
+    expect(createRes.status).toBe(202)
+    const created = (await createRes.json()) as { runId: number; executionId: number }
+
+    const initialDetailRes = await app.fetch(new Request(`http://localhost/api/automation/seo/runs/${created.runId}`), env)
+    const initialDetail = (await initialDetailRes.json()) as {
+      currentStep: string
+      currentStepLabel: string
+      steps: Array<{ key: string; status: string }>
+      errorDetails: string | null
+    }
+    expect(initialDetail.currentStep).toBe('INIT')
+    expect(initialDetail.steps[0].status).toBe('RUNNING')
+    expect(initialDetail.errorDetails).toBeNull()
+
+    sqlite.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED' WHERE id = ?`).run(created.runId)
+    sqlite.prepare(`UPDATE automation_executions SET status = 'FAILED', error_details = 'Google token expired' WHERE id = ?`).run(created.executionId)
+
+    const failedDetailRes = await app.fetch(new Request(`http://localhost/api/automation/seo/runs/${created.runId}`), env)
+    const failedDetail = (await failedDetailRes.json()) as { errorDetails: string | null }
+    expect(failedDetail.errorDetails).toBe('Google token expired')
   })
 })

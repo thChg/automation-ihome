@@ -1,9 +1,12 @@
 import {
+  AlertCircle,
   ArrowDownRight,
   ArrowUpRight,
+  CheckCircle2,
   Eye,
   FileText,
   History,
+  Loader2,
   MousePointerClick,
   Percent,
   Play,
@@ -15,7 +18,7 @@ import {
   Sparkles,
   Target,
 } from 'lucide-react'
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import {
   automationApi,
@@ -40,11 +43,6 @@ import {
   Input,
   Label,
   PageHeader,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
   Sheet,
   SheetBody,
   SheetContent,
@@ -68,6 +66,7 @@ import {
 import { cn, extractApiError, formatDateVi, formatNumber } from '../../lib/utils'
 import { SeoDiffModal } from './SeoDiffModal'
 import { SeoHistoryDiffModal } from './SeoHistoryDiffModal'
+import { SeoLiveRunBanner, SeoRunMonitor } from './SeoRunMonitor'
 import { SeoTrendChart } from './SeoTrendChart'
 import { parseSeoQuickSettings } from './seo-validation'
 
@@ -108,7 +107,11 @@ export function SeoDashboardPage() {
   const [loadingLogs, setLoadingLogs] = useState(false)
 
   const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [refreshingRun, setRefreshingRun] = useState(false)
+  const [activeTab, setActiveTab] = useState('runs')
   const [modalError, setModalError] = useState('')
+  const monitorSectionRef = useRef<HTMLDivElement | null>(null)
+  const prevWatchedRunRef = useRef<{ id: number; status: SeoOptimizationRun['status'] } | null>(null)
 
   const openSettingsDrawer = useCallback(() => {
     if (configRes) {
@@ -208,14 +211,55 @@ export function SeoDashboardPage() {
   }, [])
 
   const isRunning = runDetail?.status === 'RUNNING' || overview?.latestRun?.status === 'RUNNING'
+  const activeBannerRun =
+    runDetail?.status === 'RUNNING'
+      ? runDetail
+      : overview?.latestRun?.status === 'RUNNING'
+        ? overview.latestRun
+        : null
+
+  useEffect(() => {
+    if (!runDetail) return
+    const prev = prevWatchedRunRef.current
+    if (prev && prev.id === runDetail.id && prev.status === 'RUNNING' && runDetail.status !== 'RUNNING') {
+      if (runDetail.status === 'COMPLETED') {
+        toast.success(
+          runDetail.totalUrls > 0
+            ? `Workflow Run #${runDetail.id} đã hoàn thành (${runDetail.processedUrls}/${runDetail.totalUrls} URL)`
+            : `Workflow Run #${runDetail.id} đã hoàn thành đồng bộ GSC`,
+        )
+      } else if (runDetail.status === 'PARTIAL_FAILED') {
+        toast.warning(`Workflow Run #${runDetail.id} hoàn thành một phần (${runDetail.failedUrls} URL lỗi)`)
+      } else if (runDetail.status === 'FAILED') {
+        toast.error(runDetail.errorDetails || `Workflow Run #${runDetail.id} thất bại`)
+      }
+    }
+    prevWatchedRunRef.current = { id: runDetail.id, status: runDetail.status }
+  }, [runDetail])
 
   useEffect(() => {
     if (!isRunning) return
     const timer = window.setInterval(() => {
       void loadAll(days, selectedRunId)
-    }, 5000)
+    }, 3000)
     return () => window.clearInterval(timer)
   }, [isRunning, days, selectedRunId, loadAll])
+
+  async function refreshRunMonitor() {
+    setRefreshingRun(true)
+    try {
+      await loadAll(days, selectedRunId)
+    } finally {
+      setRefreshingRun(false)
+    }
+  }
+
+  function jumpToMonitor() {
+    setActiveTab('runs')
+    window.requestAnimationFrame(() => {
+      monitorSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
 
   async function toggleDryRun(checked: boolean) {
     setBusyAction('dry-run')
@@ -372,12 +416,6 @@ export function SeoDashboardPage() {
   const cfg = configRes?.config
   const kpis = overview?.kpis
   const impact = overview?.impactSummary
-  const progressPct =
-    runDetail && runDetail.totalUrls > 0
-      ? Math.min(100, Math.round((runDetail.processedUrls / runDetail.totalUrls) * 100))
-      : runDetail?.status === 'COMPLETED'
-        ? 100
-        : 0
 
   const kpiCards = kpis
     ? [
@@ -476,6 +514,15 @@ export function SeoDashboardPage() {
         }
       />
 
+      {activeBannerRun && (
+        <SeoLiveRunBanner
+          run={activeBannerRun}
+          refreshing={refreshingRun}
+          onRefresh={() => void refreshRunMonitor()}
+          onJumpToMonitor={jumpToMonitor}
+        />
+      )}
+
       {/* 4 Balanced KPI Cards */}
       {loading ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -519,6 +566,7 @@ export function SeoDashboardPage() {
       <SeoTrendChart series={overview?.dailySeries || []} days={days} onChangeDays={(next) => void handleChangeDays(next)} />
 
       {/* Main Operations Card with Compact Impact Strip + 3 Tabs */}
+      <div ref={monitorSectionRef}>
       <Card>
         <CardHeader className="gap-4 border-b border-border pb-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -543,7 +591,7 @@ export function SeoDashboardPage() {
         </CardHeader>
 
         <CardContent className="pt-5">
-          <Tabs defaultValue="runs">
+          <Tabs value={activeTab} onValueChange={setActiveTab}>
             <TabsList className="w-full justify-start overflow-x-auto sm:w-auto">
               <TabsTrigger value="runs">
                 <Settings2 className="h-3.5 w-3.5" />
@@ -562,50 +610,50 @@ export function SeoDashboardPage() {
             {/* Tab 1: Runs & Tasks */}
             <TabsContent value="runs" className="space-y-4">
               {runs.length > 0 && (
-                <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-3.5 lg:flex-row lg:items-center lg:justify-between">
-                  <div className="w-full max-w-sm">
-                    <Select
-                      value={selectedRunId ? String(selectedRunId) : undefined}
-                      onValueChange={(val) => void selectRun(Number(val))}
-                    >
-                      <SelectTrigger aria-label="Chọn đợt chạy SEO">
-                        <SelectValue placeholder="Chọn đợt chạy" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {runs.map((r) => (
-                          <SelectItem key={r.id} value={String(r.id)}>
-                            Run #{r.id} · {r.mode === 'SYNC_ONLY' ? 'Sync GSC' : 'Tối ưu'} · {r.dryRun ? 'Dry-Run' : 'Live'} · {r.status}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {runDetail && (
-                    <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground tabular-nums">
-                      <div className="flex items-center gap-2">
-                        <div className="h-2 w-32 overflow-hidden rounded-full bg-border">
-                          <div className="h-full bg-primary transition-all" style={{ width: `${progressPct}%` }} />
-                        </div>
-                        <span className="font-medium text-foreground">
-                          {runDetail.processedUrls}/{runDetail.totalUrls} URL
-                        </span>
-                      </div>
-                      <span>{formatNumber(runDetail.totalTokens)} tokens</span>
-                      <Badge variant={runDetail.notifiedAt ? 'success' : 'outline'}>
-                        Zalo: {runDetail.notifiedAt ? 'Đã gửi' : 'Chưa gửi'}
-                      </Badge>
-                    </div>
-                  )}
-                </div>
+                <SeoRunMonitor
+                  runs={runs}
+                  selectedRunId={selectedRunId}
+                  runDetail={runDetail}
+                  refreshing={refreshingRun}
+                  onSelectRun={(id) => void selectRun(id)}
+                  onRefresh={() => void refreshRunMonitor()}
+                />
               )}
 
-              {!runDetail || runDetail.tasks.length === 0 ? (
+              {!runDetail ? (
                 <EmptyState
                   icon={<Sparkles className="h-5 w-5" />}
-                  title="Chưa có URL nào trong đợt chạy này"
+                  title="Chưa có đợt chạy SEO nào"
                   description='Bấm "Đồng bộ & Chạy" để hệ thống phân tích Google Search Console và tạo danh sách đề xuất tối ưu.'
                 />
+              ) : runDetail.tasks.length === 0 ? (
+                runDetail.status === 'RUNNING' ? (
+                  <EmptyState
+                    icon={<Loader2 className="h-5 w-5 animate-spin text-primary" />}
+                    title={`Đợt chạy #${runDetail.id} đang thực thi (${runDetail.currentStepLabel || 'Đang xử lý'})`}
+                    description="Danh sách URL cần tối ưu sẽ tự động hiển thị ngay sau khi hoàn tất bước đồng bộ Google Search Console (tự cập nhật mỗi 3 giây)."
+                  />
+                ) : runDetail.status === 'FAILED' ? (
+                  <EmptyState
+                    icon={<AlertCircle className="h-5 w-5 text-destructive" />}
+                    title={`Đợt chạy #${runDetail.id} dừng do lỗi trước khi tạo danh sách URL`}
+                    description={runDetail.errorDetails || 'Kiểm tra chi tiết lỗi ở thanh tiến độ phía trên và thử chạy lại.'}
+                  />
+                ) : (
+                  <EmptyState
+                    icon={<CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />}
+                    title={
+                      runDetail.mode === 'SYNC_ONLY'
+                        ? `Đợt chạy #${runDetail.id} đã đồng bộ xong Google Search Console`
+                        : `Đợt chạy #${runDetail.id} đã hoàn thành (0 URL cần tối ưu)`
+                    }
+                    description={
+                      runDetail.mode === 'SYNC_ONLY'
+                        ? 'Chế độ "Đồng bộ GSC" chỉ cập nhật biểu đồ và KPI mà không tạo tác vụ tối ưu URL. Bấm "Đồng bộ & Chạy" để AI phân tích đề xuất.'
+                        : 'Không có URL nào đạt ngưỡng cơ hội SEO trong kỳ này hoặc các URL đã nằm trong thời gian chờ cooldown.'
+                    }
+                  />
+                )
               ) : (
                 <div className="overflow-hidden rounded-lg border border-border">
                   <Table>
@@ -865,6 +913,7 @@ export function SeoDashboardPage() {
           </Tabs>
         </CardContent>
       </Card>
+      </div>
 
       {/* Quick Settings Slide-over Sheet */}
       <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>

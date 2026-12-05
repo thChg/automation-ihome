@@ -8,6 +8,7 @@ import {
   classifyAndRankCandidates,
   classifyUrlIssue,
   computeGscPeriods,
+  computeGscPeriodsFromEndDate,
   evaluateImpactStatus,
   fetchGscDailySiteMetrics,
   fetchGscPageMetrics,
@@ -17,7 +18,20 @@ import {
   type GscQueryMetric,
 } from './gsc'
 import { normalizeSeoUrl, validateSeoProposal } from './guardrails'
-import { parseSeoJobConfig, type SeoIssueType, type SeoJobConfig, type SeoTaskStatus, type SeoWorkflowParams } from './types'
+import {
+  extractRunProgress,
+  markActiveRunStepFailed,
+  parseOutputSummaryObject,
+  updateRunStepProgress,
+} from './progress'
+import {
+  parseSeoJobConfig,
+  type SeoIssueType,
+  type SeoJobConfig,
+  type SeoRunGscPeriod,
+  type SeoTaskStatus,
+  type SeoWorkflowParams,
+} from './types'
 import { createWordPressSeoAdapter, type WordPressSeoAdapter } from './wp-adapter'
 
 export const STALE_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000
@@ -353,20 +367,44 @@ async function loadExecutionAndRun(env: CloudflareEnv, params: SeoWorkflowParams
 
 async function syncGscAndCreateTasks(
   env: CloudflareEnv,
+  executionId: number,
   runId: number,
   config: SeoJobConfig,
   deps: WorkflowDeps,
-): Promise<{ taskIds: number[]; currentStart: string; currentEnd: string }> {
+): Promise<{
+  taskIds: number[]
+  currentStart: string
+  currentEnd: string
+  prevStart: string
+  prevEnd: string
+  anchoredToLatestData: boolean
+  dailyCount: number
+  currentPagesCount: number
+}> {
   if (!config.siteUrl) {
     throw new Error('GSC siteUrl is not configured. Please select a Search Console property in Configuration.')
   }
   const now = deps.now ? deps.now() : new Date()
-  const periods = computeGscPeriods(now)
+  let periods = computeGscPeriods(now)
+  let anchoredToLatestData = false
   const accessToken = await (deps.getGoogleToken || defaultGetGoogleToken)(env)
   const fetchDaily = deps.fetchDailyMetrics || fetchGscDailySiteMetrics
   const fetchPages = deps.fetchPageMetrics || fetchGscPageMetrics
 
-  const dailyMetrics: GscDailyMetric[] = await fetchDaily(accessToken, config.siteUrl, periods.prevStart, periods.currentEnd)
+  let dailyMetrics: GscDailyMetric[] = await fetchDaily(accessToken, config.siteUrl, periods.prevStart, periods.currentEnd)
+  const latestDailyDate = dailyMetrics.reduce<string | null>(
+    (max, item) => (!max || item.date > max ? item.date : max),
+    null,
+  )
+  if (latestDailyDate && latestDailyDate < periods.currentStart) {
+    periods = computeGscPeriodsFromEndDate(latestDailyDate)
+    anchoredToLatestData = true
+    const backfilled = await fetchDaily(accessToken, config.siteUrl, periods.prevStart, periods.currentEnd)
+    if (backfilled.length > 0) {
+      dailyMetrics = backfilled
+    }
+  }
+
   const ts = nowIso()
   if (dailyMetrics.length > 0) {
     await env.DB.batch(
@@ -448,9 +486,41 @@ async function syncGscAndCreateTasks(
     await env.DB.batch(snapshotStmts.slice(i, i + 50))
   }
 
+  const gscPeriod: SeoRunGscPeriod = {
+    currentStart: periods.currentStart,
+    currentEnd: periods.currentEnd,
+    prevStart: periods.prevStart,
+    prevEnd: periods.prevEnd,
+    anchoredToLatestData,
+  }
+  const anchorSuffix = anchoredToLatestData ? ' · tự căn theo mốc GSC mới nhất' : ''
+
   if (config.mode === 'SYNC_ONLY') {
     await env.DB.prepare(`UPDATE seo_optimization_runs SET total_urls = 0 WHERE id = ?`).bind(runId).run()
-    return { taskIds: [], currentStart: periods.currentStart, currentEnd: periods.currentEnd }
+    await updateRunStepProgress(env.DB, executionId, {
+      currentStep: 'AUX_SYNC',
+      gscPeriod,
+      updates: {
+        SYNC_GSC: {
+          status: 'COMPLETED',
+          summary: `Đồng bộ ${dailyMetrics.length} ngày & ${currentPages.length} URL (${periods.currentStart} → ${periods.currentEnd}${anchorSuffix}) · Chế độ chỉ đồng bộ GSC`,
+        },
+        AUX_SYNC: {
+          status: 'RUNNING',
+          summary: 'Đang kiểm tra bài nháp AI & đánh giá hiệu quả 28 ngày…',
+        },
+      },
+    })
+    return {
+      taskIds: [],
+      currentStart: periods.currentStart,
+      currentEnd: periods.currentEnd,
+      prevStart: periods.prevStart,
+      prevEnd: periods.prevEnd,
+      anchoredToLatestData,
+      dailyCount: dailyMetrics.length,
+      currentPagesCount: currentPages.length,
+    }
   }
 
   const cooldownCutoff = new Date(now.getTime() - config.cooldownDays * 24 * 60 * 60 * 1000).toISOString()
@@ -504,7 +574,27 @@ async function syncGscAndCreateTasks(
   }
 
   await env.DB.prepare(`UPDATE seo_optimization_runs SET total_urls = ? WHERE id = ?`).bind(taskIds.length, runId).run()
-  return { taskIds, currentStart: periods.currentStart, currentEnd: periods.currentEnd }
+  const syncSummary = taskIds.length > 0
+    ? `Đồng bộ ${dailyMetrics.length} ngày & ${currentPages.length} URL (${periods.currentStart} → ${periods.currentEnd}${anchorSuffix}) → chọn ${taskIds.length} URL cần tối ưu`
+    : `Đồng bộ ${dailyMetrics.length} ngày & ${currentPages.length} URL (${periods.currentStart} → ${periods.currentEnd}${anchorSuffix}) → 0 URL đạt ngưỡng tối ưu (hoặc đang trong cooldown)`
+  await updateRunStepProgress(env.DB, executionId, {
+    currentStep: 'AUX_SYNC',
+    gscPeriod,
+    updates: {
+      SYNC_GSC: { status: 'COMPLETED', summary: syncSummary },
+      AUX_SYNC: { status: 'RUNNING', summary: 'Đang kiểm tra bài nháp AI & đánh giá hiệu quả 28 ngày…' },
+    },
+  })
+  return {
+    taskIds,
+    currentStart: periods.currentStart,
+    currentEnd: periods.currentEnd,
+    prevStart: periods.prevStart,
+    prevEnd: periods.prevEnd,
+    anchoredToLatestData,
+    dailyCount: dailyMetrics.length,
+    currentPagesCount: currentPages.length,
+  }
 }
 
 export async function processSingleUrlTask(
@@ -744,6 +834,56 @@ async function refreshRunCountersAndFinalize(
   const finalStatus: 'COMPLETED' | 'PARTIAL_FAILED' = failed > 0 ? 'PARTIAL_FAILED' : 'COMPLETED'
   const ts = nowIso()
 
+  const execRow = await env.DB.prepare('SELECT output_summary FROM automation_executions WHERE id = ?')
+    .bind(executionId)
+    .first<{ output_summary: string | null }>()
+  const runMeta = await env.DB.prepare('SELECT mode, started_at, notified_at FROM seo_optimization_runs WHERE id = ?')
+    .bind(runId)
+    .first<{ mode: string; started_at: string; notified_at: string | null }>()
+  const existingSummary = parseOutputSummaryObject(execRow?.output_summary)
+  const existingProgress = extractRunProgress(existingSummary, {
+    status: finalStatus,
+    mode: runMeta?.mode || 'SYNC_AND_OPTIMIZE',
+    totalUrls: rows.results.length,
+    processedUrls: processed,
+    appliedUrls: applied,
+    pendingApprovalUrls: pendingApproval,
+    failedUrls: failed,
+    notifiedAt: runMeta?.notified_at ?? null,
+    startedAt: runMeta?.started_at || ts,
+    finishedAt: ts,
+    errorDetails: null,
+  })
+  const finalSteps = existingProgress.steps.map((stepItem) => {
+    if (stepItem.key === 'PROCESS_URLS' && rows.results.length > 0) {
+      return {
+        ...stepItem,
+        status: (failed > 0 && applied === 0 && pendingApproval === 0 ? 'FAILED' : 'COMPLETED') as 'FAILED' | 'COMPLETED',
+        startedAt: stepItem.startedAt ?? ts,
+        finishedAt: ts,
+        summary: `Hoàn tất ${processed}/${rows.results.length} URL (${applied} áp dụng · ${pendingApproval} chờ duyệt · ${skipped} bỏ qua · ${failed} lỗi)`,
+      }
+    }
+    if (stepItem.key === 'FINALIZE') {
+      return {
+        ...stepItem,
+        status: 'COMPLETED' as const,
+        startedAt: stepItem.startedAt ?? ts,
+        finishedAt: ts,
+        summary: rows.results.length > 0
+          ? `Đã chốt kết quả: ${applied} áp dụng · ${pendingApproval} chờ duyệt · ${failed} lỗi · ${totalTokens.toLocaleString('en-US')} tokens`
+          : 'Đã chốt kết quả đồng bộ (0 URL tối ưu)',
+      }
+    }
+    return stepItem
+  })
+  const finalProgress = {
+    ...existingProgress,
+    currentStep: 'FINALIZE' as const,
+    currentStepLabel: 'Tổng kết & Thông báo Zalo',
+    steps: finalSteps,
+  }
+
   await env.DB.batch([
     env.DB.prepare(`
       UPDATE seo_optimization_runs
@@ -759,7 +899,7 @@ async function refreshRunCountersAndFinalize(
     `).bind(
       failed > 0 && applied === 0 && pendingApproval === 0 && rows.results.length > 0 ? 'FAILED' : 'SUCCESS',
       ts,
-      json({ runId, totalUrls: rows.results.length, processed, applied, pendingApproval, skipped, failed, totalTokens }),
+      json({ ...existingSummary, runId, totalUrls: rows.results.length, processed, applied, pendingApproval, skipped, failed, totalTokens, progress: finalProgress }),
       failed > 0 ? `${failed} URL thất bại trong đợt chạy SEO` : null,
       ts,
       executionId,
@@ -792,6 +932,7 @@ export async function executeSeoOptimizationRun(
   if (!lock.acquired) {
     const ts = nowIso()
     await step.do('mark-lock-conflict', async () => {
+      await markActiveRunStepFailed(env.DB, ctx.executionId, 'Bỏ qua vì đang có một đợt chạy SEO khác hoạt động')
       await env.DB.batch([
         env.DB.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED', finished_at = ? WHERE id = ?`).bind(ts, ctx.runId),
         env.DB.prepare(`
@@ -810,6 +951,25 @@ export async function executeSeoOptimizationRun(
       UPDATE automation_executions SET status = 'RUNNING', started_at = COALESCE(started_at, ?), updated_at = ?
       WHERE id = ?
     `).bind(ts, ts, ctx.executionId).run()
+    if (params.retryTaskId) {
+      await updateRunStepProgress(env.DB, ctx.executionId, {
+        currentStep: 'PROCESS_URLS',
+        updates: {
+          INIT: { status: 'COMPLETED', summary: `Thử lại Task #${params.retryTaskId}` },
+          SYNC_GSC: { status: 'SKIPPED', summary: 'Giữ nguyên dữ liệu GSC từ đợt gốc' },
+          AUX_SYNC: { status: 'SKIPPED', summary: 'Bỏ qua khi thử lại từng URL' },
+          PROCESS_URLS: { status: 'RUNNING', summary: `Đang chạy lại Task #${params.retryTaskId}…` },
+        },
+      })
+    } else {
+      await updateRunStepProgress(env.DB, ctx.executionId, {
+        currentStep: 'SYNC_GSC',
+        updates: {
+          INIT: { status: 'COMPLETED', summary: `Đã khởi động Workflow (${ctx.config.mode === 'SYNC_ONLY' ? 'Chỉ đồng bộ GSC' : ctx.config.dryRun ? 'Dry-Run' : 'Live'})` },
+          SYNC_GSC: { status: 'RUNNING', summary: 'Đang gọi Google Search Console API để tải dữ liệu 56 ngày & danh sách URL…' },
+        },
+      })
+    }
   })
 
   try {
@@ -820,13 +980,13 @@ export async function executeSeoOptimizationRun(
       taskIds = [params.retryTaskId]
     } else {
       const synced = await step.do('gsc-sync-and-filter', WP_RETRY_OPTIONS, () =>
-        syncGscAndCreateTasks(env, ctx.runId, ctx.config, deps),
+        syncGscAndCreateTasks(env, ctx.executionId, ctx.runId, ctx.config, deps),
       )
       taskIds = synced.taskIds
       periods = { ...periods, currentStart: synced.currentStart, currentEnd: synced.currentEnd }
 
       // Step 2: Resolve pending draft articles from SeoArticleWorkflow (deterministic step)
-      await step.do('resolve-draft-tracked-articles', async () => {
+      const draftStats = await step.do('resolve-draft-tracked-articles', async () => {
         try {
           const draftCount = await env.DB.prepare(`
             SELECT COUNT(*) AS cnt FROM seo_tracked_articles WHERE wp_status != 'publish' AND wp_status != 'trash'
@@ -840,8 +1000,9 @@ export async function executeSeoOptimizationRun(
       })
 
       // Step 3: Evaluate 28-day impacts on eligible history records
+      let impactStats = { evaluated: 0, improved: 0, declined: 0, noChange: 0 }
       if (ctx.config.siteUrl) {
-        await step.do('evaluate-28d-impacts', async () => {
+        impactStats = await step.do('evaluate-28d-impacts', async () => {
           try {
             const token = await (deps.getGoogleToken || defaultGetGoogleToken)(env)
             return await evaluatePending28DayImpacts(
@@ -856,6 +1017,33 @@ export async function executeSeoOptimizationRun(
           }
         })
       }
+
+      await step.do('update-aux-progress', async () => {
+        const auxSummary = `Kiểm tra ${draftStats.checked} bài nháp (${draftStats.promoted} đã xuất bản) · Đánh giá ${impactStats.evaluated} lịch sử đủ 28d`
+        if (taskIds.length > 0) {
+          await updateRunStepProgress(env.DB, ctx.executionId, {
+            currentStep: 'PROCESS_URLS',
+            updates: {
+              AUX_SYNC: { status: 'COMPLETED', summary: auxSummary },
+              PROCESS_URLS: { status: 'RUNNING', summary: `Đang bắt đầu phân tích 0/${taskIds.length} URL…` },
+            },
+          })
+        } else {
+          await updateRunStepProgress(env.DB, ctx.executionId, {
+            currentStep: 'FINALIZE',
+            updates: {
+              AUX_SYNC: { status: 'COMPLETED', summary: auxSummary },
+              PROCESS_URLS: {
+                status: 'SKIPPED',
+                summary: ctx.config.mode === 'SYNC_ONLY'
+                  ? 'Bỏ qua (chế độ chỉ đồng bộ GSC)'
+                  : 'Không có URL nào cần tối ưu trong đợt này',
+              },
+              FINALIZE: { status: 'RUNNING', summary: 'Đang tổng kết đợt chạy…' },
+            },
+          })
+        }
+      })
     }
 
     for (const taskId of taskIds) {
@@ -881,6 +1069,15 @@ export async function executeSeoOptimizationRun(
           })
           if (sent.sent > 0) {
             await env.DB.prepare(`UPDATE seo_optimization_runs SET notified_at = ? WHERE id = ?`).bind(nowIso(), ctx.runId).run()
+            await updateRunStepProgress(env.DB, ctx.executionId, {
+              currentStep: 'FINALIZE',
+              updates: {
+                FINALIZE: {
+                  status: 'COMPLETED',
+                  summary: `Đã chốt kết quả (${finalized.applied} áp dụng · ${finalized.pendingApproval} chờ duyệt · ${finalized.failed} lỗi) & gửi Zalo OA (${sent.sent} nhóm)`,
+                },
+              },
+            })
           }
         } catch (notifyErr) {
           console.warn('Zalo SEO summary notification failed (non-blocking):', notifyErr instanceof Error ? notifyErr.message : String(notifyErr))
@@ -891,6 +1088,7 @@ export async function executeSeoOptimizationRun(
     const message = error instanceof Error ? error.message : String(error)
     await step.do('mark-run-failed', async () => {
       const ts = nowIso()
+      await markActiveRunStepFailed(env.DB, ctx.executionId, message)
       await env.DB.batch([
         env.DB.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED', finished_at = ? WHERE id = ?`).bind(ts, ctx.runId),
         env.DB.prepare(`

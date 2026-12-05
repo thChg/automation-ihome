@@ -25,6 +25,7 @@ export interface QueueBinding {
 
 export interface WorkflowBinding<T = { executionId: number }> {
   create(options: { id: string; params: T }): Promise<unknown>
+  get?(id: string): Promise<{ status(): Promise<{ status: string }> }>
 }
 
 export interface SessionUser {

@@ -12,6 +12,60 @@ export type SeoTaskStatus =
   | 'SKIPPED'
   | 'FAILED'
 export type SeoImpactStatus = 'IMPROVED' | 'NO_CHANGE' | 'DECLINED'
+export type SeoRunStepKey = 'INIT' | 'SYNC_GSC' | 'AUX_SYNC' | 'PROCESS_URLS' | 'FINALIZE'
+export type SeoRunStepStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'SKIPPED' | 'FAILED'
+
+export interface SeoRunStepItem {
+  key: SeoRunStepKey
+  label: string
+  status: SeoRunStepStatus
+  startedAt: string | null
+  finishedAt: string | null
+  summary: string | null
+}
+
+export interface SeoRunGscPeriod {
+  currentStart: string
+  currentEnd: string
+  prevStart: string
+  prevEnd: string
+  anchoredToLatestData?: boolean
+}
+
+export interface SeoRunProgress {
+  currentStep: SeoRunStepKey
+  currentStepLabel: string
+  steps: SeoRunStepItem[]
+  gscPeriod?: SeoRunGscPeriod
+}
+
+export const SEO_RUN_STEP_DEFINITIONS: ReadonlyArray<{ key: SeoRunStepKey; label: string }> = [
+  { key: 'INIT', label: 'Khởi tạo & Khóa đợt' },
+  { key: 'SYNC_GSC', label: 'Đồng bộ GSC & Lọc URL' },
+  { key: 'AUX_SYNC', label: 'Bài nháp AI & Impact 28d' },
+  { key: 'PROCESS_URLS', label: 'Phân tích AI & Tối ưu URL' },
+  { key: 'FINALIZE', label: 'Tổng kết & Thông báo Zalo' },
+]
+
+export function getSeoRunStepLabel(key: SeoRunStepKey): string {
+  return SEO_RUN_STEP_DEFINITIONS.find((s) => s.key === key)?.label ?? key
+}
+
+export function createInitialRunProgress(startedAt: string, initialSummary?: string): SeoRunProgress {
+  const steps: SeoRunStepItem[] = SEO_RUN_STEP_DEFINITIONS.map((def, index) => ({
+    key: def.key,
+    label: def.label,
+    status: index === 0 ? 'RUNNING' : 'PENDING',
+    startedAt: index === 0 ? startedAt : null,
+    finishedAt: null,
+    summary: index === 0 ? (initialSummary ?? 'Đang chờ Cloudflare Workflow khởi chạy…') : null,
+  }))
+  return {
+    currentStep: 'INIT',
+    currentStepLabel: getSeoRunStepLabel('INIT'),
+    steps,
+  }
+}
 
 export interface SeoRuleThresholds {
   lowCtr: {
