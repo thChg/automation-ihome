@@ -1,10 +1,63 @@
+import {
+  ArrowUpRight,
+  Clock,
+  Eye,
+  MoreHorizontal,
+  Play,
+  Plus,
+  Search,
+  Settings2,
+  Trash2,
+} from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { automationApi } from '../../api'
-import type { AutomationJob } from '../../api'
+import { toast } from 'sonner'
+import { automationApi, type AutomationJob, type JobType } from '../../api'
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  ConfirmDialog,
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  EmptyState,
+  Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  Skeleton,
+  Switch,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '../../components/ui'
+import { extractApiError, formatDateVi } from '../../lib/utils'
 import { JobDraftForm } from './JobDraftForm'
 import { emptyJobDraft, type JobDraft } from './jobDraft'
-import './Automation.css'
 
 function toJobDraft(job: AutomationJob): JobDraft {
   const scheduleConfig = job.scheduleConfig as { hour?: number; minute?: number }
@@ -28,152 +81,182 @@ function toJobDraft(job: AutomationJob): JobDraft {
   }
 }
 
-export function AutomationJobsPage() {
+function jobTypeBadge(type: JobType) {
+  if (type === 'SEO_GSC_OPTIMIZATION') return <Badge variant="default">SEO &amp; GSC</Badge>
+  if (type === 'SEO_ARTICLE_GENERATION') return <Badge variant="info">Bài viết SEO</Badge>
+  return <Badge variant="secondary">Zalo OA</Badge>
+}
+
+export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
   const navigate = useNavigate()
   const [jobs, setJobs] = useState<AutomationJob[]>([])
-  const [error, setError] = useState('')
-  const [creating, setCreating] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DISABLED'>('ALL')
-  const [typeFilter, setTypeFilter] = useState<'ALL' | 'SEO_ARTICLE_GENERATION' | 'ZALO_MESSAGING' | 'SEO_GSC_OPTIMIZATION'>('ALL')
-  const [selectedJob, setSelectedJob] = useState<AutomationJob | null>(null)
+  const [typeFilter, setTypeFilter] = useState<'ALL' | JobType>('ALL')
+
+  const [creating, setCreating] = useState(false)
   const [editingJob, setEditingJob] = useState<AutomationJob | null>(null)
-  const [deletingJobId, setDeletingJobId] = useState<number | null>(null)
+  const [selectedJob, setSelectedJob] = useState<AutomationJob | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<AutomationJob | null>(null)
   const [jobDraft, setJobDraft] = useState<JobDraft>(emptyJobDraft)
 
-  async function load() {
+  const [submitting, setSubmitting] = useState(false)
+  const [busyJobId, setBusyJobId] = useState<number | null>(null)
+
+  async function loadJobs() {
     try {
       const response = await automationApi.listJobs()
       setJobs(response.data)
-    } catch {
-      setError('Không thể tải danh sách job')
+      onMutated?.()
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể tải danh sách công việc'))
+    } finally {
+      setLoading(false)
     }
   }
 
   useEffect(() => {
     let active = true
-
-    async function loadInitialJobs() {
+    async function loadInitial() {
       try {
         const response = await automationApi.listJobs()
         if (active) setJobs(response.data)
-      } catch {
-        if (active) setError('Không thể tải danh sách job')
+      } catch (err) {
+        if (active) toast.error(extractApiError(err, 'Không thể tải danh sách công việc'))
+      } finally {
+        if (active) setLoading(false)
       }
     }
-
-    void loadInitialJobs()
-    return () => { active = false }
-  }, [])
-
-  async function toggle(job: AutomationJob) {
-    await automationApi.setJobStatus(job.id, job.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE')
-    await load()
-  }
-
-  async function deleteJob(job: AutomationJob) {
-    const confirmed = window.confirm(
-      `Bạn có chắc muốn xóa job "${job.name}"? Các lượt chạy và log liên quan cũng sẽ bị xóa.`,
-    )
-    if (!confirmed) return
-
-    setDeletingJobId(job.id)
-    setError('')
-    try {
-      await automationApi.deleteJob(job.id)
-      await load()
-    } catch {
-      setError(`Không thể xóa job "${job.name}". Vui lòng thử lại.`)
-    } finally {
-      setDeletingJobId(null)
+    void loadInitial()
+    return () => {
+      active = false
     }
-  }
+  }, [])
 
   function openCreateModal() {
     setJobDraft(emptyJobDraft())
-    setSelectedJob(null)
-    setEditingJob(null)
     setCreating(true)
   }
 
-  async function createJob(event: FormEvent) {
-    event.preventDefault()
-    try {
-      const seo = jobDraft.jobType === 'SEO_ARTICLE_GENERATION'
-      await automationApi.createJob({
-        name: jobDraft.name,
-        jobType: jobDraft.jobType,
-        status: 'ACTIVE',
-        scheduleType: jobDraft.scheduleType,
-        cronExpression: jobDraft.scheduleType === 'CRON' ? jobDraft.cronExpression : undefined,
-        timezone: 'Asia/Ho_Chi_Minh',
-        scheduleConfig: { hour: Number(jobDraft.hour), minute: Number(jobDraft.minute) },
-        jobConfig: seo ? {
-          spreadsheetId: jobDraft.spreadsheetId,
-          sheetName: jobDraft.sheetName,
-          keywordColumn: jobDraft.keywordColumn,
-          statusColumn: jobDraft.statusColumn,
-          titleColumn: jobDraft.titleColumn,
-          urlColumn: jobDraft.urlColumn,
-          batchSize: 5,
-          publicationMode: jobDraft.publicationMode,
-        } : {
-          recipientGroupIds: jobDraft.recipientGroupIds.split(',').map((value) => value.trim()).filter(Boolean),
-          messageType: 'TEXT',
-          messageText: jobDraft.messageText,
-        },
-      })
-      setCreating(false)
-      await load()
-    } catch {
-      setError('Không thể tạo job. Kiểm tra cấu hình bắt buộc.')
-    }
-  }
-
-  function openJobDetails(job: AutomationJob) {
-    setJobDraft(toJobDraft(job))
-    setEditingJob(null)
-    setSelectedJob(job)
-  }
-
   function openJobEditor(job: AutomationJob) {
+    if (job.jobType === 'SEO_GSC_OPTIMIZATION') {
+      void navigate('/seo')
+      return
+    }
     setJobDraft(toJobDraft(job))
-    setSelectedJob(null)
     setEditingJob(job)
   }
 
-  async function updateJob(event: FormEvent) {
-    event.preventDefault()
-    if (!editingJob) return
+  function openJobDetails(job: AutomationJob) {
+    if (job.jobType === 'SEO_GSC_OPTIMIZATION') {
+      void navigate('/seo')
+      return
+    }
+    setJobDraft(toJobDraft(job))
+    setSelectedJob(job)
+  }
 
+  async function toggleStatus(job: AutomationJob) {
+    const nextStatus = job.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'
+    setBusyJobId(job.id)
     try {
-      const seo = jobDraft.jobType === 'SEO_ARTICLE_GENERATION'
-      await automationApi.updateJob(editingJob.id, {
-        name: jobDraft.name,
-        jobType: jobDraft.jobType,
-        scheduleType: jobDraft.scheduleType,
-        cronExpression: jobDraft.scheduleType === 'CRON' ? jobDraft.cronExpression : undefined,
-        timezone: 'Asia/Ho_Chi_Minh',
-        scheduleConfig: { hour: Number(jobDraft.hour), minute: Number(jobDraft.minute) },
-        jobConfig: seo ? {
-          spreadsheetId: jobDraft.spreadsheetId,
-          sheetName: jobDraft.sheetName,
-          keywordColumn: jobDraft.keywordColumn,
-          statusColumn: jobDraft.statusColumn,
-          titleColumn: jobDraft.titleColumn,
-          urlColumn: jobDraft.urlColumn,
+      await automationApi.setJobStatus(job.id, nextStatus)
+      toast.success(nextStatus === 'ACTIVE' ? `Đã bật công việc "${job.name}"` : `Đã tạm tắt "${job.name}"`)
+      await loadJobs()
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể thay đổi trạng thái công việc'))
+    } finally {
+      setBusyJobId(null)
+    }
+  }
+
+  async function runNow(job: AutomationJob) {
+    setBusyJobId(job.id)
+    try {
+      await automationApi.runJob(job.id)
+      toast.success(`Đã kích hoạt chạy "${job.name}"`)
+      await loadJobs()
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể chạy công việc lúc này'))
+    } finally {
+      setBusyJobId(null)
+    }
+  }
+
+  async function confirmDeleteJob() {
+    if (!deleteTarget) return
+    setBusyJobId(deleteTarget.id)
+    try {
+      await automationApi.deleteJob(deleteTarget.id)
+      toast.success(`Đã xóa công việc "${deleteTarget.name}"`)
+      setDeleteTarget(null)
+      await loadJobs()
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể xóa công việc'))
+    } finally {
+      setBusyJobId(null)
+    }
+  }
+
+  function buildPayloadFromDraft() {
+    const seo = jobDraft.jobType === 'SEO_ARTICLE_GENERATION'
+    return {
+      name: jobDraft.name.trim(),
+      jobType: jobDraft.jobType,
+      scheduleType: jobDraft.scheduleType,
+      cronExpression: jobDraft.scheduleType === 'CRON' ? jobDraft.cronExpression.trim() : undefined,
+      scheduleConfig: { hour: Number(jobDraft.hour), minute: Number(jobDraft.minute) },
+      jobConfig: seo
+        ? {
+          spreadsheetId: jobDraft.spreadsheetId.trim(),
+          sheetName: jobDraft.sheetName.trim(),
+          keywordColumn: jobDraft.keywordColumn.trim(),
+          statusColumn: jobDraft.statusColumn.trim(),
+          titleColumn: jobDraft.titleColumn.trim(),
+          urlColumn: jobDraft.urlColumn.trim(),
           batchSize: 5,
           publicationMode: jobDraft.publicationMode,
-        } : {
-          recipientGroupIds: jobDraft.recipientGroupIds.split(',').map((value) => value.trim()).filter(Boolean),
+        }
+        : {
+          recipientGroupIds: jobDraft.recipientGroupIds
+            .split(',')
+            .map((value) => value.trim())
+            .filter(Boolean),
           messageType: 'TEXT',
-          messageText: jobDraft.messageText,
+          messageText: jobDraft.messageText.trim(),
         },
-      })
+    }
+  }
+
+  async function handleCreateJob(event: FormEvent) {
+    event.preventDefault()
+    setSubmitting(true)
+    try {
+      await automationApi.createJob(buildPayloadFromDraft())
+      toast.success(`Đã tạo công việc "${jobDraft.name.trim()}"`)
+      setCreating(false)
+      await loadJobs()
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể tạo công việc. Kiểm tra lại cấu hình bắt buộc.'))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function handleUpdateJob(event: FormEvent) {
+    event.preventDefault()
+    if (!editingJob) return
+    setSubmitting(true)
+    try {
+      await automationApi.updateJob(editingJob.id, buildPayloadFromDraft())
+      toast.success(`Đã lưu cấu hình "${jobDraft.name.trim()}"`)
       setEditingJob(null)
-      await load()
-    } catch {
-      setError('Không thể cập nhật job. Kiểm tra cấu hình bắt buộc.')
+      await loadJobs()
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể cập nhật công việc'))
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -185,90 +268,299 @@ export function AutomationJobsPage() {
   })
 
   return (
-    <section className="automation-jobs-component">
-      <header className="automation-heading"><div><p className="eyebrow">Automation Platform</p><h2>Jobs</h2></div><button type="button" className="job-create-button" onClick={openCreateModal}>Tạo job mới</button></header>
-      {error && <p className="automation-error">{error}</p>}
-      <div className="job-toolbar">
-        <input className="job-search" type="search" placeholder="Tìm theo tên job" value={search} onChange={(event) => setSearch(event.target.value)} />
-        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} aria-label="Lọc trạng thái">
-          <option value="ALL">Tất cả trạng thái</option><option value="ACTIVE">Active</option><option value="DISABLED">Disabled</option>
-        </select>
-        <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as typeof typeFilter)} aria-label="Lọc loại job">
-          <option value="ALL">Tất cả loại</option><option value="SEO_ARTICLE_GENERATION">SEO article</option><option value="SEO_GSC_OPTIMIZATION">SEO GSC Optimization</option><option value="ZALO_MESSAGING">Zalo messaging</option>
-        </select>
-      </div>
-      {creating && (
-        <div className="job-modal-backdrop" role="presentation" onMouseDown={() => setCreating(false)}>
-          <section className="job-modal job-create-modal" role="dialog" aria-modal="true" aria-label="Tạo job mới" onMouseDown={(event) => event.stopPropagation()}>
-            <header>
-              <div><p className="eyebrow">Automation Platform</p><h2>Tạo job mới</h2></div>
-              <button type="button" className="job-modal-close" onClick={() => setCreating(false)} aria-label="Đóng">×</button>
-            </header>
-            <JobDraftForm draft={jobDraft} setDraft={setJobDraft} onSubmit={createJob} onCancel={() => setCreating(false)} submitLabel="Tạo job" />
-          </section>
-        </div>
-      )}
-      <div className="automation-panel">
-        {filteredJobs.map((job) => (
-          <article
-            className="automation-list-row job-list-item"
-            key={job.id}
-            onClick={() => (job.jobType === 'SEO_GSC_OPTIMIZATION' ? void navigate('/seo') : openJobDetails(job))}
-          >
-            <div><strong>{job.name}</strong><p>{job.jobType} · {job.status}</p></div>
-            <div className="job-actions">
-              <button type="button" className="job-action job-action-status" onClick={(event) => { event.stopPropagation(); void toggle(job) }}>{job.status === 'ACTIVE' ? 'Tắt' : 'Bật'}</button>
-              <button
-                type="button"
-                className="job-action job-action-secondary"
-                onClick={(event) => {
-                  event.stopPropagation()
-                  if (job.jobType === 'SEO_GSC_OPTIMIZATION') {
-                    void navigate('/seo')
-                  } else {
-                    openJobEditor(job)
-                  }
-                }}
-              >
-                {job.jobType === 'SEO_GSC_OPTIMIZATION' ? 'Mở SEO' : 'Cấu hình'}
-              </button>
-              <button type="button" className="job-action job-action-danger" disabled={deletingJobId === job.id} onClick={(event) => { event.stopPropagation(); void deleteJob(job) }}>{deletingJobId === job.id ? 'Đang xóa…' : 'Xóa'}</button>
+    <>
+      <Card>
+        <CardHeader className="gap-4 border-b border-border pb-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <CardTitle>Danh sách công việc ({filteredJobs.length})</CardTitle>
+            <Button onClick={openCreateModal}>
+              <Plus className="h-4 w-4" />
+              Tạo công việc mới
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="search"
+                placeholder="Tìm theo tên công việc…"
+                className="pl-9"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
             </div>
-          </article>
-        ))}
-        {filteredJobs.length === 0 && <p>Không tìm thấy job phù hợp.</p>}
-      </div>
-      {editingJob && (
-        <div className="job-modal-backdrop" role="presentation" onMouseDown={() => setEditingJob(null)}>
-          <section className="job-modal job-create-modal" role="dialog" aria-modal="true" aria-label={`Cấu hình job ${editingJob.name}`} onMouseDown={(event) => event.stopPropagation()}>
-            <header>
-              <div><p className="eyebrow">Chỉnh sửa job</p><h2>{editingJob.name}</h2></div>
-              <button type="button" className="job-modal-close" onClick={() => setEditingJob(null)} aria-label="Đóng">×</button>
-            </header>
-            <JobDraftForm draft={jobDraft} setDraft={setJobDraft} onSubmit={updateJob} onCancel={() => setEditingJob(null)} submitLabel="Lưu thay đổi" />
-          </section>
-        </div>
-      )}
-      {selectedJob && (
-        <div className="job-modal-backdrop" role="presentation" onMouseDown={() => setSelectedJob(null)}>
-          <section className="job-modal job-create-modal" role="dialog" aria-modal="true" aria-label={`Chi tiết job ${selectedJob.name}`} onMouseDown={(event) => event.stopPropagation()}>
-            <header>
-              <div><p className="eyebrow">Chi tiết job · Chỉ xem</p><h2>{selectedJob.name}</h2></div>
-              <button type="button" onClick={() => setSelectedJob(null)} aria-label="Đóng">×</button>
-            </header>
-            <JobDraftForm draft={jobDraft} setDraft={setJobDraft} onSubmit={(event) => event.preventDefault()} onCancel={() => setSelectedJob(null)} submitLabel="" readOnly />
-            <dl>
-              <div><dt>Loại job</dt><dd>{selectedJob.jobType}</dd></div>
-              <div><dt>Trạng thái</dt><dd>{selectedJob.status}</dd></div>
-              <div><dt>Lịch chạy</dt><dd>{selectedJob.scheduleType}</dd></div>
-              <div><dt>Múi giờ</dt><dd>{selectedJob.timezone}</dd></div>
-              {selectedJob.cronExpression && <div><dt>Biểu thức Cron</dt><dd>{selectedJob.cronExpression}</dd></div>}
-              <div><dt>Số lần thử lại</dt><dd>{selectedJob.retryLimit}</dd></div>
-              <div><dt>Thời gian chờ tối đa</dt><dd>{selectedJob.timeoutSeconds}s</dd></div>
-            </dl>
-          </section>
-        </div>
-      )}
-    </section>
+
+            <div className="w-40">
+              <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
+                <SelectTrigger aria-label="Lọc trạng thái">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">Mọi trạng thái</SelectItem>
+                  <SelectItem value="ACTIVE">Đang hoạt động</SelectItem>
+                  <SelectItem value="DISABLED">Đang tạm tắt</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="w-44">
+              <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v as typeof typeFilter)}>
+                <SelectTrigger aria-label="Lọc loại công việc">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">Mọi loại</SelectItem>
+                  <SelectItem value="SEO_GSC_OPTIMIZATION">SEO &amp; GSC</SelectItem>
+                  <SelectItem value="SEO_ARTICLE_GENERATION">Bài viết SEO</SelectItem>
+                  <SelectItem value="ZALO_MESSAGING">Zalo OA</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="space-y-3 p-5">
+              {[1, 2, 3].map((row) => (
+                <Skeleton key={row} className="h-12 w-full" />
+              ))}
+            </div>
+          ) : filteredJobs.length === 0 ? (
+            <div className="p-6">
+              <EmptyState
+                icon={<Clock className="h-5 w-5" />}
+                title="Chưa có công việc nào phù hợp"
+                description="Thử đổi bộ lọc hoặc tạo một công việc tự động hóa mới."
+                action={
+                  <Button variant="outline" size="sm" onClick={openCreateModal}>
+                    <Plus className="h-3.5 w-3.5" />
+                    Tạo công việc mới
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Công việc</TableHead>
+                  <TableHead>Loại</TableHead>
+                  <TableHead>Lịch kế tiếp</TableHead>
+                  <TableHead>Hoạt động</TableHead>
+                  <TableHead className="text-right">Thao tác</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredJobs.map((job) => {
+                  const isBusy = busyJobId === job.id
+                  const isGsc = job.jobType === 'SEO_GSC_OPTIMIZATION'
+                  return (
+                    <TableRow key={job.id}>
+                      <TableCell>
+                        <div className="min-w-0">
+                          <p className="font-medium text-foreground">{job.name}</p>
+                          <p className="text-xs text-muted-foreground">
+                            Chu kỳ: {job.scheduleType} · Lần chạy cuối: {formatDateVi(job.lastExecutionAt, true)}
+                          </p>
+                        </div>
+                      </TableCell>
+                      <TableCell>{jobTypeBadge(job.jobType)}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground tabular-nums">
+                        {formatDateVi(job.nextExecutionAt, true)}
+                      </TableCell>
+                      <TableCell>
+                        <Switch
+                          checked={job.status === 'ACTIVE'}
+                          disabled={isBusy}
+                          aria-label={`Bật/tắt ${job.name}`}
+                          onCheckedChange={() => void toggleStatus(job)}
+                        />
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {isGsc ? (
+                            <Button size="sm" variant="outline" onClick={() => void navigate('/seo')}>
+                              Mở SEO
+                              <ArrowUpRight className="h-3.5 w-3.5" />
+                            </Button>
+                          ) : (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                loading={isBusy}
+                                onClick={() => void runNow(job)}
+                              >
+                                <Play className="h-3.5 w-3.5" />
+                                Chạy ngay
+                              </Button>
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button
+                                    size="icon-sm"
+                                    variant="ghost"
+                                    disabled={isBusy}
+                                    aria-label={`Tùy chọn cho ${job.name}`}
+                                  >
+                                    <MoreHorizontal className="h-4 w-4" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent>
+                                  <DropdownMenuItem onSelect={() => openJobDetails(job)}>
+                                    <Eye />
+                                    Xem chi tiết
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem onSelect={() => openJobEditor(job)}>
+                                    <Settings2 />
+                                    Chỉnh sửa cấu hình
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem destructive onSelect={() => setDeleteTarget(job)}>
+                                    <Trash2 />
+                                    Xóa công việc
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Create Dialog */}
+      <Dialog open={creating} onOpenChange={setCreating}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Tạo công việc tự động mới</DialogTitle>
+            <DialogDescription>Thiết lập lịch chạy và kết nối nguồn dữ liệu cho công việc mới</DialogDescription>
+          </DialogHeader>
+          <DialogBody>
+            <JobDraftForm
+              formId="create-job-form"
+              draft={jobDraft}
+              setDraft={setJobDraft}
+              onSubmit={handleCreateJob}
+              onCancel={() => setCreating(false)}
+              submitLabel="Tạo công việc"
+              submitting={submitting}
+              hideActions
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="outline" disabled={submitting} onClick={() => setCreating(false)}>
+              Hủy
+            </Button>
+            <Button type="submit" form="create-job-form" loading={submitting}>
+              Tạo công việc
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Dialog */}
+      <Dialog
+        open={Boolean(editingJob)}
+        onOpenChange={(open) => {
+          if (!open) setEditingJob(null)
+        }}
+      >
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Chỉnh sửa: {editingJob?.name}</DialogTitle>
+            <DialogDescription>Cập nhật lịch chạy và thông số thực thi</DialogDescription>
+          </DialogHeader>
+          <DialogBody>
+            <JobDraftForm
+              formId="edit-job-form"
+              draft={jobDraft}
+              setDraft={setJobDraft}
+              onSubmit={handleUpdateJob}
+              onCancel={() => setEditingJob(null)}
+              submitLabel="Lưu thay đổi"
+              submitting={submitting}
+              hideActions
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="outline" disabled={submitting} onClick={() => setEditingJob(null)}>
+              Hủy
+            </Button>
+            <Button type="submit" form="edit-job-form" loading={submitting}>
+              Lưu thay đổi
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Detail Slide-over Sheet */}
+      <Sheet
+        open={Boolean(selectedJob)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedJob(null)
+        }}
+      >
+        <SheetContent>
+          <SheetHeader>
+            <SheetTitle>{selectedJob?.name}</SheetTitle>
+            <SheetDescription>Thông tin chi tiết và cấu hình hiện tại (chỉ xem)</SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-5">
+            {selectedJob && (
+              <>
+                <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/30 p-3.5 text-xs">
+                  <div>
+                    <p className="text-muted-foreground">Trạng thái</p>
+                    <p className="mt-0.5 font-medium text-foreground">{selectedJob.status}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">Múi giờ</p>
+                    <p className="mt-0.5 font-mono text-foreground">{selectedJob.timezone}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">Số lần thử lại</p>
+                    <p className="mt-0.5 font-medium tabular-nums text-foreground">{selectedJob.retryLimit}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">Timeout tối đa</p>
+                    <p className="mt-0.5 font-medium tabular-nums text-foreground">{selectedJob.timeoutSeconds}s</p>
+                  </div>
+                </div>
+                <JobDraftForm
+                  draft={jobDraft}
+                  setDraft={setJobDraft}
+                  onSubmit={(e) => e.preventDefault()}
+                  onCancel={() => setSelectedJob(null)}
+                  submitLabel=""
+                  readOnly
+                  hideActions
+                />
+              </>
+            )}
+          </SheetBody>
+        </SheetContent>
+      </Sheet>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null)
+        }}
+        title="Xác nhận xóa công việc"
+        description={`Bạn chắc chắn muốn xóa công việc "${deleteTarget?.name ?? ''}"? Lịch chạy tự động và lịch sử thực thi liên quan sẽ bị xóa.`}
+        confirmLabel="Xóa công việc"
+        variant="destructive"
+        loading={deleteTarget !== null && busyJobId === deleteTarget.id}
+        onConfirm={confirmDeleteJob}
+      />
+    </>
   )
 }

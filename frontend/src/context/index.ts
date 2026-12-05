@@ -1,2 +1,5 @@
 export { AuthProvider } from './AuthContext'
 export { useAuth } from './useAuth'
+export { ThemeProvider } from './ThemeContext'
+export { useTheme } from './useTheme'
+export type { ThemeMode } from './theme-context'

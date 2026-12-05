@@ -1,5 +1,17 @@
-import { useState } from 'react'
+import { BarChart3 } from 'lucide-react'
+import {
+  Area,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import type { SeoDailyPoint } from '../../api'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle, EmptyState } from '../../components/ui'
+import { cn, formatNumber } from '../../lib/utils'
 
 interface SeoTrendChartProps {
   series: SeoDailyPoint[]
@@ -7,115 +19,135 @@ interface SeoTrendChartProps {
   onChangeDays: (days: number) => void
 }
 
+interface CustomTooltipProps {
+  active?: boolean
+  payload?: Array<{ payload: SeoDailyPoint }>
+}
+
+function ChartTooltip({ active, payload }: CustomTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null
+  const pt = payload[0].payload
+  return (
+    <div className="rounded-lg border border-border bg-popover px-3.5 py-2.5 text-xs shadow-lg">
+      <p className="mb-1.5 font-mono font-semibold text-foreground">{pt.date}</p>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-1 tabular-nums">
+        <span className="text-muted-foreground">Clicks:</span>
+        <span className="text-right font-semibold text-primary">{formatNumber(pt.clicks)}</span>
+        <span className="text-muted-foreground">Impressions:</span>
+        <span className="text-right font-medium text-foreground">{formatNumber(pt.impressions)}</span>
+        <span className="text-muted-foreground">CTR:</span>
+        <span className="text-right font-medium text-foreground">{(pt.ctr * 100).toFixed(2)}%</span>
+        <span className="text-muted-foreground">Vị trí TB:</span>
+        <span className="text-right font-medium text-foreground">{pt.position.toFixed(1)}</span>
+      </div>
+    </div>
+  )
+}
+
 export function SeoTrendChart({ series, days, onChangeDays }: SeoTrendChartProps) {
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
   const currentPoints = series.filter((pt) => pt.period === 'current')
   const displayPoints = currentPoints.length > 0 ? currentPoints : series
 
-  if (displayPoints.length === 0) {
-    return (
-      <section className="seo-card seo-chart-card">
-        <div className="seo-card-header">
-          <div>
-            <h2>Xu hướng Traffic &amp; Impressions (Google Search Console)</h2>
-            <p className="seo-muted">Chưa có dữ liệu GSC. Hãy chọn Search Console Property trong Configuration rồi bấm &ldquo;Chỉ đồng bộ GSC&rdquo;.</p>
-          </div>
-        </div>
-      </section>
-    )
-  }
-
-  const width = 880
-  const height = 220
-  const padLeft = 44
-  const padRight = 44
-  const padTop = 18
-  const padBottom = 30
-  const innerW = width - padLeft - padRight
-  const innerH = height - padTop - padBottom
-
-  const maxClicks = Math.max(1, ...displayPoints.map((p) => p.clicks))
-  const maxImpr = Math.max(1, ...displayPoints.map((p) => p.impressions))
-
-  const xFor = (i: number) =>
-    displayPoints.length === 1 ? padLeft + innerW / 2 : padLeft + (i / (displayPoints.length - 1)) * innerW
-  const yClicks = (v: number) => padTop + innerH - (v / maxClicks) * innerH
-  const yImpr = (v: number) => padTop + innerH - (v / maxImpr) * innerH
-
-  const clicksLine = displayPoints.map((p, i) => `${i === 0 ? 'M' : 'L'}${xFor(i).toFixed(1)},${yClicks(p.clicks).toFixed(1)}`).join(' ')
-  const clicksArea = `${clicksLine} L${xFor(displayPoints.length - 1).toFixed(1)},${(padTop + innerH).toFixed(1)} L${xFor(0).toFixed(1)},${(padTop + innerH).toFixed(1)} Z`
-  const imprLine = displayPoints.map((p, i) => `${i === 0 ? 'M' : 'L'}${xFor(i).toFixed(1)},${yImpr(p.impressions).toFixed(1)}`).join(' ')
-
-  const hovered = hoveredIdx !== null ? displayPoints[hoveredIdx] : null
-
   return (
-    <section className="seo-card seo-chart-card">
-      <div className="seo-card-header">
+    <Card>
+      <CardHeader className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2>Xu hướng Traffic &amp; Impressions ({days} ngày gần nhất)</h2>
-          <div className="seo-chart-legend">
-            <span><i className="legend-dot legend-clicks" /> Clicks (tối đa {maxClicks.toLocaleString('en-US')})</span>
-            <span><i className="legend-dot legend-impr" /> Impressions (tối đa {maxImpr.toLocaleString('en-US')})</span>
-          </div>
+          <CardTitle>Xu hướng Traffic &amp; Impressions ({days} ngày gần nhất)</CardTitle>
+          <CardDescription className="mt-1 flex flex-wrap items-center gap-4">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-primary" />
+              Clicks (trục trái)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-slate-400" />
+              Impressions (trục phải)
+            </span>
+          </CardDescription>
         </div>
-        <div className="seo-window-switch">
+
+        <div className="inline-flex rounded-lg border border-border bg-muted p-0.5 self-start sm:self-auto">
           {[28, 56].map((d) => (
             <button
               key={d}
               type="button"
-              className={days === d ? 'active' : ''}
               onClick={() => onChangeDays(d)}
+              className={cn(
+                'rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+                days === d
+                  ? 'bg-card text-foreground shadow-2xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
             >
               {d} ngày
             </button>
           ))}
         </div>
-      </div>
+      </CardHeader>
 
-      <div className="seo-chart-wrap">
-        <svg viewBox={`0 0 ${width} ${height}`} className="seo-svg-chart" role="img" aria-label="Biểu đồ Clicks và Impressions từ Google Search Console">
-          {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-            const y = padTop + innerH * ratio
-            return <line key={ratio} x1={padLeft} y1={y} x2={width - padRight} y2={y} className="seo-grid-line" />
-          })}
-          <path d={clicksArea} className="seo-clicks-area" />
-          <path d={imprLine} className="seo-impr-line" />
-          <path d={clicksLine} className="seo-clicks-line" />
-          {displayPoints.map((pt, idx) => (
-            <g key={pt.date}>
-              <circle
-                cx={xFor(idx)}
-                cy={yClicks(pt.clicks)}
-                r={hoveredIdx === idx ? 5 : 2.5}
-                className="seo-clicks-dot"
-              />
-              <rect
-                x={xFor(idx) - Math.max(8, innerW / Math.max(1, displayPoints.length) / 2)}
-                y={padTop}
-                width={Math.max(16, innerW / Math.max(1, displayPoints.length))}
-                height={innerH}
-                fill="transparent"
-                onMouseEnter={() => setHoveredIdx(idx)}
-                onMouseLeave={() => setHoveredIdx(null)}
-              />
-            </g>
-          ))}
-          <text x={padLeft} y={height - 8} className="seo-axis-label">{displayPoints[0]?.date}</text>
-          <text x={width - padRight} y={height - 8} textAnchor="end" className="seo-axis-label">
-            {displayPoints[displayPoints.length - 1]?.date}
-          </text>
-        </svg>
-
-        {hovered && (
-          <div className="seo-chart-tooltip">
-            <strong>{hovered.date}</strong>
-            <span>Clicks: <b>{hovered.clicks.toLocaleString('en-US')}</b></span>
-            <span>Impressions: <b>{hovered.impressions.toLocaleString('en-US')}</b></span>
-            <span>CTR: <b>{(hovered.ctr * 100).toFixed(2)}%</b></span>
-            <span>Vị trí TB: <b>{hovered.position.toFixed(1)}</b></span>
+      <CardContent className="pt-5">
+        {displayPoints.length === 0 ? (
+          <EmptyState
+            icon={<BarChart3 className="h-5 w-5" />}
+            title="Chưa có dữ liệu biểu đồ Google Search Console"
+            description='Hãy chọn Search Console Property trong mục Tích hợp, sau đó bấm "Đồng bộ GSC" để kéo chuỗi số liệu.'
+          />
+        ) : (
+          <div className="h-[260px] w-full min-w-0">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={displayPoints} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="seoClicksFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#72a440" stopOpacity={0.28} />
+                    <stop offset="95%" stopColor="#72a440" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                  tickLine={false}
+                  axisLine={false}
+                  minTickGap={24}
+                />
+                <YAxis
+                  yAxisId="left"
+                  tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                  tickLine={false}
+                  axisLine={false}
+                  width={42}
+                />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                  tickLine={false}
+                  axisLine={false}
+                  width={48}
+                />
+                <Tooltip content={<ChartTooltip />} />
+                <Area
+                  yAxisId="left"
+                  type="monotone"
+                  dataKey="clicks"
+                  stroke="#72a440"
+                  strokeWidth={2.5}
+                  fill="url(#seoClicksFill)"
+                  activeDot={{ r: 5, fill: '#72a440', stroke: '#fff', strokeWidth: 2 }}
+                />
+                <Line
+                  yAxisId="right"
+                  type="monotone"
+                  dataKey="impressions"
+                  stroke="#94a3b8"
+                  strokeWidth={1.75}
+                  strokeDasharray="4 3"
+                  dot={false}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
           </div>
         )}
-      </div>
-    </section>
+      </CardContent>
+    </Card>
   )
 }

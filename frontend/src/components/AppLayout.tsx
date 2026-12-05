@@ -1,79 +1,207 @@
-import { useState } from 'react'
+import {
+  LayoutDashboard,
+  Menu,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plug,
+  Sun,
+  TrendingUp,
+  UserCircle,
+  Users,
+} from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
-import { useAuth } from '../context'
-import './AppLayout.css'
+import { useAuth, useTheme } from '../context'
+import { cn } from '../lib/utils'
+import { Button, Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from './ui'
+
+interface NavItem {
+  to: string
+  label: string
+  icon: ReactNode
+  end?: boolean
+  adminOnly?: boolean
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { to: '/', label: 'Tổng quan', icon: <LayoutDashboard className="h-4 w-4 shrink-0" />, end: true },
+  { to: '/seo', label: 'SEO & GSC', icon: <TrendingUp className="h-4 w-4 shrink-0" /> },
+  { to: '/configuration', label: 'Tích hợp', icon: <Plug className="h-4 w-4 shrink-0" /> },
+  { to: '/users', label: 'Người dùng', icon: <Users className="h-4 w-4 shrink-0" />, adminOnly: true },
+]
 
 export function AppLayout() {
   const { user } = useAuth()
+  const { theme, toggleTheme } = useTheme()
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebar-collapsed') === 'true')
+  const [mobileOpen, setMobileOpen] = useState(false)
 
   function toggleSidebar() {
     setCollapsed((current) => {
-      localStorage.setItem('sidebar-collapsed', String(!current))
-      return !current
+      const next = !current
+      localStorage.setItem('sidebar-collapsed', String(next))
+      return next
     })
   }
 
+  const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || user?.role === 'admin')
+  const userInitial = (user?.email?.[0] || 'U').toUpperCase()
+
+  function renderNavLinks(isCompact: boolean, onSelect?: () => void) {
+    return (
+      <nav className="flex flex-col gap-1" aria-label="Điều hướng chính">
+        {visibleItems.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            end={item.end}
+            onClick={onSelect}
+            title={isCompact ? item.label : undefined}
+            className={({ isActive }) =>
+              cn(
+                'flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors',
+                isCompact && 'justify-center px-0',
+                isActive
+                  ? 'bg-primary/12 text-primary'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+              )
+            }
+          >
+            {item.icon}
+            {!isCompact && <span className="truncate">{item.label}</span>}
+          </NavLink>
+        ))}
+      </nav>
+    )
+  }
+
   return (
-    <div className={`app-layout ${collapsed ? 'sidebar-collapsed' : ''}`}>
-      <aside className="sidebar">
-        <NavLink className="sidebar-brand" to="/" aria-label="iHome Automation dashboard">
-          <span className="brand-icon">iH</span>
-          <span className="brand-name">iHome Automation</span>
-        </NavLink>
-
-        <nav className="sidebar-menu" aria-label="Main navigation">
-          <NavLink to="/" end>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 13h8V3H3v10Zm0 8h8v-6H3v6Zm10 0h8V11h-8v10Zm0-18v6h8V3h-8Z" />
-            </svg>
-            <span>Dashboard</span>
+    <div className="flex min-h-svh w-full bg-background text-foreground">
+      {/* Desktop Sidebar */}
+      <aside
+        className={cn(
+          'hidden md:flex md:flex-col sticky top-0 h-svh shrink-0 border-r border-border bg-card transition-[width] duration-200',
+          collapsed ? 'w-[72px]' : 'w-64',
+        )}
+      >
+        <div className={cn('flex h-16 items-center border-b border-border px-4', collapsed && 'justify-center px-2')}>
+          <NavLink to="/" className="flex items-center gap-2.5 overflow-hidden">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground shadow-2xs">
+              iH
+            </span>
+            {!collapsed && (
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold leading-tight text-foreground">iHome Automation</p>
+                <p className="truncate text-[11px] text-muted-foreground">Vận hành &amp; SEO</p>
+              </div>
+            )}
           </NavLink>
-          <NavLink to="/seo">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 19h16v2H2V3h2v16Zm3-4 4-4 3 3 5-6 1.5 1.3-6.5 7.7-3-3-2.5 2.5L7 15Z" />
-            </svg>
-            <span>SEO Analytics</span>
-          </NavLink>
-          <NavLink to="/configuration">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M7 7V3h2v4h6V3h2v4h3v10H4V7h3Zm-1 5h12v-3H6v3Zm2 3v3h8v-3H8Z" />
-            </svg>
-            <span>Configuration</span>
-          </NavLink>
-          {user?.role === 'admin' && (
-            <NavLink to="/users">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M16 11c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3ZM8 11c1.66 0 3-1.34 3-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13Zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z" />
-              </svg>
-              <span>Users</span>
-            </NavLink>
-          )}
-        </nav>
+        </div>
 
-        <button
-          className="sidebar-toggle"
-          type="button"
-          onClick={toggleSidebar}
-          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d={collapsed ? 'm9 18 6-6-6-6' : 'm15 18-6-6 6-6'} />
-          </svg>
-        </button>
+        <div className="flex-1 overflow-y-auto px-3 py-4">{renderNavLinks(collapsed)}</div>
 
-        <NavLink className="profile-link" to="/profile" aria-label="Open profile" title="Profile">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0H5Z" />
-          </svg>
-          <span>{user?.email}</span>
-        </NavLink>
+        <div className="flex flex-col gap-2 border-t border-border p-3">
+          <div className={cn('flex items-center gap-1.5', collapsed ? 'flex-col' : 'justify-between')}>
+            <Button
+              variant="ghost"
+              size={collapsed ? 'icon' : 'sm'}
+              className={cn(!collapsed && 'flex-1 justify-start text-muted-foreground')}
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
+              title={theme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {!collapsed && <span>{theme === 'dark' ? 'Giao diện Sáng' : 'Giao diện Tối'}</span>}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="text-muted-foreground"
+              onClick={toggleSidebar}
+              aria-label={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+              title={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+            >
+              {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+            </Button>
+          </div>
+
+          <NavLink
+            to="/profile"
+            title={user?.email}
+            className={({ isActive }) =>
+              cn(
+                'flex items-center gap-2.5 rounded-lg border border-border bg-muted/40 p-2 text-sm transition-colors hover:bg-muted',
+                collapsed && 'justify-center p-1.5',
+                isActive && 'border-primary/60 bg-primary/10',
+              )
+            }
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
+              {userInitial}
+            </span>
+            {!collapsed && (
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-medium text-foreground">{user?.email}</p>
+                <p className="truncate text-[11px] capitalize text-muted-foreground">{user?.role}</p>
+              </div>
+            )}
+          </NavLink>
+        </div>
       </aside>
 
-      <main className="app-content">
-        <Outlet />
-      </main>
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Mobile Top Bar */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-border bg-card px-4 md:hidden">
+          <div className="flex items-center gap-2.5">
+            <Button variant="ghost" size="icon-sm" aria-label="Mở menu" onClick={() => setMobileOpen(true)}>
+              <Menu className="h-5 w-5" />
+            </Button>
+            <NavLink to="/" className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground">
+                iH
+              </span>
+              <span className="text-sm font-bold text-foreground">iHome Automation</span>
+            </NavLink>
+          </div>
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" size="icon-sm" onClick={toggleTheme} aria-label="Đổi giao diện Sáng/Tối">
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </Button>
+            <NavLink
+              to="/profile"
+              aria-label="Hồ sơ"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <UserCircle className="h-5 w-5" />
+            </NavLink>
+          </div>
+        </header>
+
+        {/* Mobile Drawer */}
+        <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+          <SheetContent side="left" className="p-0">
+            <SheetHeader>
+              <SheetTitle className="flex items-center gap-2">
+                <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground">
+                  iH
+                </span>
+                <span>iHome Automation</span>
+              </SheetTitle>
+              <SheetDescription className="sr-only">Menu điều hướng chính</SheetDescription>
+            </SheetHeader>
+            <div className="flex-1 p-4">{renderNavLinks(false, () => setMobileOpen(false))}</div>
+          </SheetContent>
+        </Sheet>
+
+        {/* Unified Page Canvas */}
+        <main className="flex-1 min-w-0">
+          <div className="mx-auto w-full max-w-[1240px] px-4 py-6 sm:px-6 lg:px-8">
+            <Outlet />
+          </div>
+        </main>
+      </div>
     </div>
   )
 }
