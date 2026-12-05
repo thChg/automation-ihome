@@ -1,0 +1,206 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { McpWordPressSeoAdapter, WordPressRateLimitError } from '../src/seo/wp-adapter'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+function mcpJsonResponse(payload: unknown): Response {
+  return new Response(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: '1',
+      result: {
+        content: [{ type: 'text', text: JSON.stringify(payload) }],
+      },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  )
+}
+
+describe('McpWordPressSeoAdapter', () => {
+  const adapter = new McpWordPressSeoAdapter({
+    siteUrl: 'https://ihomestore.vn',
+    username: 'bot',
+    applicationPassword: 'secret',
+  })
+
+  it('resolves product URL sequentially (posts then product), fetches MCP content, and sets Flatsome/FAQ flags', async () => {
+    const callOrder: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      callOrder.push(url)
+      if (url.includes('/wp-json/wp/v2/posts?slug=')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/wp-json/wp/v2/product?slug=')) {
+        return new Response(
+          JSON.stringify([{ id: 456, type: 'product', link: 'https://ihomestore.vn/ecovacs-deebot-t30-pro/' }]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/wp-json/mcp/mcp-adapter-default-server')) {
+        return mcpJsonResponse({
+          post_id: 456,
+          post_type: 'product',
+          slug: 'ecovacs-deebot-t30-pro',
+          status: 'publish',
+          title: 'Ecovacs Deebot T30 Pro Omni',
+          content: '[ux_banner]Banner[/ux_banner]<h2>Câu hỏi thường gặp</h2><p>OK</p>',
+          excerpt: 'Mô tả ngắn',
+          seo: {
+            focus_keyword: 'ecovacs deebot t30 pro omni',
+            seo_title: 'Ecovacs Deebot T30 Pro Omni chính hãng',
+            description: 'Mô tả SEO cũ',
+          },
+        })
+      }
+      return new Response('unexpected', { status: 404 })
+    })
+
+    const snapshot = await adapter.resolveAndFetchByUrl('https://ihomestore.vn/ecovacs-deebot-t30-pro/')
+    expect(callOrder[0]).toContain('/wp-json/wp/v2/posts?slug=ecovacs-deebot-t30-pro')
+    expect(callOrder[1]).toContain('/wp-json/wp/v2/product?slug=ecovacs-deebot-t30-pro')
+    expect(callOrder[2]).toContain('/wp-json/mcp/mcp-adapter-default-server')
+    expect(snapshot).not.toBeNull()
+    expect(snapshot?.wpPostId).toBe(456)
+    expect(snapshot?.postType).toBe('product')
+    expect(snapshot?.hasFlatsomeShortcodes).toBe(true)
+    expect(snapshot?.hasExistingFaq).toBe(true)
+    expect(snapshot?.rankMath.focusKeyword).toBe('ecovacs deebot t30 pro omni')
+  })
+
+  it('returns null when slug is not found or canonical link path differs', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/wp-json/wp/v2/posts?slug=')) {
+        return new Response(
+          JSON.stringify([{ id: 10, type: 'post', link: 'https://ihomestore.vn/other/different-path/' }]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/wp-json/wp/v2/product?slug=')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return mcpJsonResponse({ posts: [] })
+    })
+
+    const snapshot = await adapter.resolveAndFetchByUrl('https://ihomestore.vn/different-path/')
+    expect(snapshot).toBeNull()
+  })
+
+  it('throws retryable WordPressRateLimitError on HTTP 503, 429, or text/plain WAF response', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('Service Unavailable', { status: 503, headers: { 'content-type': 'text/plain' } }),
+    )
+    await expect(adapter.purgePostCache(10)).rejects.toBeInstanceOf(WordPressRateLimitError)
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('<html>WAF challenge</html>', { status: 200, headers: { 'content-type': 'text/plain' } }),
+    )
+    await expect(adapter.updateSeoMeta(10, { seoTitle: 'abc' })).rejects.toMatchObject({
+      name: 'WordPressRateLimitError',
+      retryable: true,
+    })
+  })
+
+  it('invokes correct MCP abilities for updateSeoMeta, updatePostContent, purgePostCache, analyzePostSeo, and REST for resolvePostStatusById', async () => {
+    const calls: Array<{ url: string; body?: unknown }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      calls.push({ url, body: parsedBody })
+      if (url.includes('/wp-json/wp/v2/posts/99')) {
+        return new Response(
+          JSON.stringify({ status: 'publish', link: 'https://ihomestore.vn/bai-moi/', title: { rendered: 'Bài mới' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return mcpJsonResponse({ ok: true, score: 92 })
+    })
+
+    await adapter.updateSeoMeta(99, { seoTitle: 'Title mới', description: 'Mô tả mới' })
+    await adapter.updatePostContent(99, { content: '<p>Updated</p>' })
+    await adapter.purgePostCache(99)
+    const analysis = await adapter.analyzePostSeo(99)
+    const status = await adapter.resolvePostStatusById(99)
+
+    expect((calls[0].body as { params: { arguments: { ability_name: string } } }).params.arguments.ability_name).toBe('ihome/update-post-seo')
+    expect((calls[1].body as { params: { arguments: { ability_name: string } } }).params.arguments.ability_name).toBe('ihome/update-post-content')
+    expect((calls[2].body as { params: { arguments: { ability_name: string; parameters: { scope: string; post_id: number } } } }).params.arguments).toEqual({
+      ability_name: 'ihome/purge-cache',
+      parameters: { scope: 'post', post_id: 99 },
+    })
+    expect((calls[3].body as { params: { arguments: { ability_name: string } } }).params.arguments.ability_name).toBe('rank-math/analyze-post-content')
+    expect(analysis).toMatchObject({ ok: true, score: 92 })
+    expect(status).toEqual({ status: 'publish', link: 'https://ihomestore.vn/bai-moi/', title: 'Bài mới' })
+  })
+
+  it('unwraps live { success: true, data: ... } MCP envelope, throws on success:false, and honors isError before structuredContent', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/wp-json/wp/v2/')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: '1',
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  success: true,
+                  data: {
+                    posts: [{ id: 888, link: 'https://ihomestore.vn/live-post/', post_type: 'post' }],
+                    post_id: 888,
+                    post_type: 'post',
+                    slug: 'live-post',
+                    status: 'publish',
+                    title: 'Live Post Title',
+                    content: '<p>Full live content</p>[ux_banner]Block[/ux_banner]',
+                    excerpt: 'Live excerpt',
+                    seo: { focus_keyword: 'live kw', seo_title: 'Live SEO', description: 'Live Desc' },
+                  },
+                }),
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    })
+
+    const snap = await adapter.resolveAndFetchByUrl('https://ihomestore.vn/live-post/')
+    expect(snap).not.toBeNull()
+    expect(snap?.wpPostId).toBe(888)
+    expect(snap?.content).toBe('<p>Full live content</p>[ux_banner]Block[/ux_banner]')
+    expect(snap?.hasFlatsomeShortcodes).toBe(true)
+    expect(snap?.rankMath.focusKeyword).toBe('live kw')
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: '2',
+          result: { isError: true, structuredContent: { error: 'boom' }, content: [{ type: 'text', text: 'Permission denied' }] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    await expect(adapter.purgePostCache(888)).rejects.toThrow(/Permission denied|boom/)
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: '3',
+          result: { content: [{ type: 'text', text: JSON.stringify({ success: false, message: 'Post not found' }) }] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    await expect(adapter.purgePostCache(888)).rejects.toThrow(/Post not found/)
+  })
+})

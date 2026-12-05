@@ -3,10 +3,11 @@ import type { ReactNode } from 'react'
 import { ProtectedRoute } from './components/ProtectedRoute'
 import { useAuth } from './context'
 import { LoginScreen, RegisterScreen } from './features/auth'
-import { Dashboard } from './features/dashboard'
 import { UsersPage } from './features/users'
 import { ProfilePage } from './features/profile'
 import { AppLayout } from './components/AppLayout'
+import { AutomationIntegrationsPage, AutomationPage } from './features/automation'
+import { SeoDashboardPage } from './features/seo'
 import './App.css'
 
 function PublicOnlyRoute({ children }: { children: ReactNode }) {
@@ -37,12 +38,17 @@ function App() {
       />
       <Route element={<ProtectedRoute />}>
         <Route element={<AppLayout />}>
-          <Route path="/" element={<Dashboard />} />
+          <Route path="/" element={<AutomationPage />} />
+          <Route path="/seo" element={<SeoDashboardPage />} />
+          <Route path="/automation/jobs" element={<Navigate to="/" replace />} />
+          <Route path="/configuration" element={<AutomationIntegrationsPage />} />
+          <Route path="/automation/integrations" element={<Navigate to="/configuration" replace />} />
           <Route
             path="/users"
             element={<AdminRoute><UsersPage /></AdminRoute>}
           />
           <Route path="/profile" element={<ProfilePage />} />
+          <Route path="/automation" element={<Navigate to="/" replace />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

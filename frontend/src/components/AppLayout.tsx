@@ -29,6 +29,18 @@ export function AppLayout() {
             </svg>
             <span>Dashboard</span>
           </NavLink>
+          <NavLink to="/seo">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 19h16v2H2V3h2v16Zm3-4 4-4 3 3 5-6 1.5 1.3-6.5 7.7-3-3-2.5 2.5L7 15Z" />
+            </svg>
+            <span>SEO Analytics</span>
+          </NavLink>
+          <NavLink to="/configuration">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M7 7V3h2v4h6V3h2v4h3v10H4V7h3Zm-1 5h12v-3H6v3Zm2 3v3h8v-3H8Z" />
+            </svg>
+            <span>Configuration</span>
+          </NavLink>
           {user?.role === 'admin' && (
             <NavLink to="/users">
               <svg viewBox="0 0 24 24" aria-hidden="true">

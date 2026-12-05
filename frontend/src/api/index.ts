@@ -6,3 +6,19 @@ export { usersApi } from './users.api'
 export type { SessionUser, LoginPayload, LoginResponse, RegisterPayload, RegisterResponse } from './auth.api'
 export type { HealthResponse } from './health.api'
 export type { ManagedUser } from './users.api'
+export { automationApi } from './automation.api'
+export type { AutomationJob, Execution, DashboardSummary, CreateAutomationJob, Integration, JobType, JobStatus, ScheduleType } from './automation.api'
+export { seoApi } from './seo.api'
+export type {
+  SeoConfigResponse,
+  SeoDailyPoint,
+  SeoHistoryItem,
+  SeoJobConfig,
+  SeoOptimizationRun,
+  SeoOverviewResponse,
+  SeoRunDetailResponse,
+  SeoRunMode,
+  SeoTaskLog,
+  SeoTrackedArticle,
+  SeoUrlTask,
+} from './seo.api'
