@@ -1,4 +1,22 @@
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  Eye,
+  FileText,
+  History,
+  MousePointerClick,
+  Percent,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ScrollText,
+  Settings2,
+  SlidersHorizontal,
+  Sparkles,
+  Target,
+} from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
+import { toast } from 'sonner'
 import {
   automationApi,
   seoApi,
@@ -11,15 +29,60 @@ import {
   type SeoTrackedArticle,
   type SeoUrlTask,
 } from '../../api'
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  ConfirmDialog,
+  EmptyState,
+  Input,
+  Label,
+  PageHeader,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  Skeleton,
+  Switch,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '../../components/ui'
+import { cn, extractApiError, formatDateVi, formatNumber } from '../../lib/utils'
 import { SeoDiffModal } from './SeoDiffModal'
+import { SeoHistoryDiffModal } from './SeoHistoryDiffModal'
 import { SeoTrendChart } from './SeoTrendChart'
-import './SeoDashboard.css'
 
-type ActiveTab = 'runs' | 'history' | 'articles'
+function taskStatusBadge(status: SeoUrlTask['status']) {
+  if (status === 'APPLIED') return <Badge variant="success">APPLIED</Badge>
+  if (status === 'FAILED') return <Badge variant="destructive">FAILED</Badge>
+  if (status === 'PENDING_APPROVAL' || status === 'DRY_RUN_READY' || status === 'NEEDS_REVIEW') {
+    return <Badge variant="warning">{status}</Badge>
+  }
+  if (status === 'RUNNING') return <Badge variant="info">RUNNING</Badge>
+  return <Badge variant="secondary">{status}</Badge>
+}
 
 export function SeoDashboardPage() {
   const [days, setDays] = useState(28)
-  const [tab, setTab] = useState<ActiveTab>('runs')
+  const [loading, setLoading] = useState(true)
   const [configRes, setConfigRes] = useState<SeoConfigResponse | null>(null)
   const [overview, setOverview] = useState<SeoOverviewResponse | null>(null)
   const [runs, setRuns] = useState<SeoOptimizationRun[]>([])
@@ -29,44 +92,63 @@ export function SeoDashboardPage() {
   const [articles, setArticles] = useState<SeoTrackedArticle[]>([])
   const [zaloGroups, setZaloGroups] = useState<Array<{ groupId: string; name: string }>>([])
 
-  const [showSettings, setShowSettings] = useState(false)
+  // Pop-ups / Drawers
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [draftAutoApply, setDraftAutoApply] = useState(false)
+  const [draftMaxUrls, setDraftMaxUrls] = useState('15')
+  const [draftMinConf, setDraftMinConf] = useState('80')
+  const [draftZaloIds, setDraftZaloIds] = useState<string[]>([])
+
   const [selectedTask, setSelectedTask] = useState<SeoUrlTask | null>(null)
-  const [expandedLogTaskId, setExpandedLogTaskId] = useState<number | null>(null)
+  const [selectedHistoryItem, setSelectedHistoryItem] = useState<SeoHistoryItem | null>(null)
+  const [rollbackTarget, setRollbackTarget] = useState<SeoHistoryItem | null>(null)
+  const [logDrawerTask, setLogDrawerTask] = useState<SeoUrlTask | null>(null)
   const [taskLogs, setTaskLogs] = useState<SeoTaskLog[]>([])
+  const [loadingLogs, setLoadingLogs] = useState(false)
 
-  const [busy, setBusy] = useState(false)
+  const [busyAction, setBusyAction] = useState<string | null>(null)
   const [modalError, setModalError] = useState('')
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
 
-  const loadAll = useCallback(async (targetDays: number, preferredRunId?: number | null) => {
-    try {
-      const [cfg, ov, runList, histList, artList] = await Promise.all([
-        seoApi.getConfig(),
-        seoApi.getOverview(targetDays),
-        seoApi.listRuns(),
-        seoApi.listHistory(),
-        seoApi.listTrackedArticles(),
-      ])
-      setConfigRes(cfg.data)
-      setOverview(ov.data)
-      setRuns(runList.data)
-      setHistory(histList.data)
-      setArticles(artList.data)
-
-      const nextRunId = preferredRunId ?? runList.data[0]?.id ?? null
-      setSelectedRunId(nextRunId)
-      if (nextRunId) {
-        const detail = await seoApi.getRun(nextRunId)
-        setRunDetail(detail.data)
-      } else {
-        setRunDetail(null)
-      }
-      setError('')
-    } catch {
-      setError('Không thể tải dữ liệu SEO Analytics')
-    }
+  const syncSettingsDraft = useCallback((cfg: SeoConfigResponse) => {
+    setDraftAutoApply(cfg.config.autoApplyMeta)
+    setDraftMaxUrls(String(cfg.config.maxUrlsPerRun))
+    setDraftMinConf(String(cfg.config.minConfidenceScore))
+    setDraftZaloIds(cfg.config.notifyZaloGroupIds)
   }, [])
+
+  const loadAll = useCallback(
+    async (targetDays: number, preferredRunId?: number | null) => {
+      try {
+        const [cfg, ov, runList, histList, artList] = await Promise.all([
+          seoApi.getConfig(),
+          seoApi.getOverview(targetDays),
+          seoApi.listRuns(),
+          seoApi.listHistory(),
+          seoApi.listTrackedArticles(),
+        ])
+        setConfigRes(cfg.data)
+        syncSettingsDraft(cfg.data)
+        setOverview(ov.data)
+        setRuns(runList.data)
+        setHistory(histList.data)
+        setArticles(artList.data)
+
+        const nextRunId = preferredRunId ?? runList.data[0]?.id ?? null
+        setSelectedRunId(nextRunId)
+        if (nextRunId) {
+          const detail = await seoApi.getRun(nextRunId)
+          setRunDetail(detail.data)
+        } else {
+          setRunDetail(null)
+        }
+      } catch (err) {
+        toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [syncSettingsDraft],
+  )
 
   useEffect(() => {
     let active = true
@@ -81,6 +163,7 @@ export function SeoDashboardPage() {
         ])
         if (!active) return
         setConfigRes(cfg.data)
+        syncSettingsDraft(cfg.data)
         setOverview(ov.data)
         setRuns(runList.data)
         setHistory(histList.data)
@@ -93,23 +176,24 @@ export function SeoDashboardPage() {
         } else {
           setRunDetail(null)
         }
-        setError('')
-      } catch {
-        if (active) setError('Không thể tải dữ liệu SEO Analytics')
+      } catch (err) {
+        if (active) toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
+      } finally {
+        if (active) setLoading(false)
       }
     }
     void loadInitial()
     return () => {
       active = false
     }
-  }, [days])
+  }, [days, syncSettingsDraft])
 
   useEffect(() => {
     automationApi
       .listZaloGroups()
       .then((res) => setZaloGroups(res.data.groups))
       .catch(() => {
-        // Zalo OA optional if not connected yet
+        // Zalo OA optional
       })
   }, [])
 
@@ -123,52 +207,58 @@ export function SeoDashboardPage() {
     return () => window.clearInterval(timer)
   }, [isRunning, days, selectedRunId, loadAll])
 
-  async function toggleDryRun() {
-    if (!configRes) return
-    setBusy(true)
+  async function toggleDryRun(checked: boolean) {
+    setBusyAction('dry-run')
     try {
-      const nextDryRun = !configRes.config.dryRun
-      const updated = await seoApi.updateConfig({ dryRun: nextDryRun })
+      const updated = await seoApi.updateConfig({ dryRun: checked })
       setConfigRes(updated.data)
-      setNotice(nextDryRun ? 'Đã BẬT Dry-Run (cả chạy tay và lịch Cron đều chỉ chạy thử)' : 'Đã TẮT Dry-Run (chế độ Live)')
-      setError('')
-    } catch {
-      setError('Không thể cập nhật trạng thái Dry-Run')
+      syncSettingsDraft(updated.data)
+      toast.success(
+        checked
+          ? 'Đã BẬT Dry-Run (cả bấm tay và lịch Cron chỉ chạy thử, chưa ghi WordPress)'
+          : 'Đã TẮT Dry-Run (chuyển sang chế độ Live)',
+      )
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể cập nhật trạng thái Dry-Run'))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
-  async function saveQuickSettings(patch: Partial<SeoConfigResponse['config']>) {
-    setBusy(true)
+  async function saveQuickSettings() {
+    setBusyAction('save-settings')
     try {
-      const updated = await seoApi.updateConfig(patch)
+      const updated = await seoApi.updateConfig({
+        autoApplyMeta: draftAutoApply,
+        maxUrlsPerRun: Number(draftMaxUrls),
+        minConfidenceScore: Number(draftMinConf),
+        notifyZaloGroupIds: draftZaloIds,
+      })
       setConfigRes(updated.data)
-      setNotice('Đã lưu cấu hình SEO')
-      setError('')
-    } catch {
-      setError('Không thể lưu cấu hình SEO')
+      syncSettingsDraft(updated.data)
+      setSettingsOpen(false)
+      toast.success('Đã lưu cấu hình Job SEO chính')
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể lưu cấu hình SEO'))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
   async function triggerRun(mode: 'SYNC_ONLY' | 'SYNC_AND_OPTIMIZE') {
-    setBusy(true)
-    setError('')
+    setBusyAction(mode)
     try {
       const res = await seoApi.startRun(mode)
-      setNotice(
+      toast.success(
         mode === 'SYNC_ONLY'
           ? `Đã khởi chạy đồng bộ GSC (Run #${res.data.runId})`
-          : `Đã khởi chạy phân tích & tối ưu SEO (Run #${res.data.runId} · ${res.data.dryRun ? 'Dry-Run' : 'Live'})`,
+          : `Đã khởi chạy phân tích & tối ưu (Run #${res.data.runId} · ${res.data.dryRun ? 'Dry-Run' : 'Live'})`,
       )
       await loadAll(days, res.data.runId)
-    } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
-      setError(msg || 'Không thể khởi chạy đợt SEO')
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể khởi chạy đợt SEO'))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
@@ -177,22 +267,22 @@ export function SeoDashboardPage() {
     try {
       const detail = await seoApi.getRun(id)
       setRunDetail(detail.data)
-    } catch {
-      setError('Không thể tải chi tiết đợt chạy')
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể tải chi tiết đợt chạy'))
     }
   }
 
-  async function toggleLogs(taskId: number) {
-    if (expandedLogTaskId === taskId) {
-      setExpandedLogTaskId(null)
-      return
-    }
+  async function openLogsDrawer(task: SeoUrlTask) {
+    setLogDrawerTask(task)
+    setLoadingLogs(true)
+    setTaskLogs([])
     try {
-      const res = await seoApi.getTaskLogs(taskId)
+      const res = await seoApi.getTaskLogs(task.id)
       setTaskLogs(res.data)
-      setExpandedLogTaskId(taskId)
-    } catch {
-      setError('Không thể tải log chi tiết của URL')
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể tải log chi tiết'))
+    } finally {
+      setLoadingLogs(false)
     }
   }
 
@@ -204,63 +294,64 @@ export function SeoDashboardPage() {
     faqHtml: string
   }) {
     if (!selectedTask) return
-    setBusy(true)
+    setBusyAction('approve')
     setModalError('')
     try {
       await seoApi.approveTask(selectedTask.id, overrides)
+      toast.success(`Đã áp dụng tối ưu cho ${selectedTask.url} và xóa LiteSpeed Cache`)
       setSelectedTask(null)
-      setNotice(`Đã áp dụng tối ưu cho ${selectedTask.url} lên WordPress và xóa cache`)
       await loadAll(days, selectedRunId)
-    } catch (err: unknown) {
-      const data = (err as { response?: { data?: { message?: string; guardrailIssues?: string[] } } })?.response?.data
-      setModalError(data?.guardrailIssues?.join(' · ') || data?.message || 'Không thể áp dụng lên WordPress')
+    } catch (err) {
+      const msg = extractApiError(err, 'Không thể áp dụng lên WordPress')
+      setModalError(msg)
+      toast.error(msg)
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
   async function handleReject() {
     if (!selectedTask) return
-    setBusy(true)
+    setBusyAction('reject')
     try {
       await seoApi.rejectTask(selectedTask.id)
+      toast.success(`Đã bỏ qua đề xuất cho ${selectedTask.url}`)
       setSelectedTask(null)
-      setNotice(`Đã bỏ qua đề xuất cho ${selectedTask.url}`)
       await loadAll(days, selectedRunId)
-    } catch {
-      setModalError('Không thể bỏ qua task')
+    } catch (err) {
+      const msg = extractApiError(err, 'Không thể bỏ qua đề xuất')
+      setModalError(msg)
+      toast.error(msg)
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
-  async function handleRetry(taskId: number) {
-    setBusy(true)
+  async function handleRetry(task: SeoUrlTask) {
+    setBusyAction(`retry-${task.id}`)
     try {
-      await seoApi.retryTask(taskId)
-      setNotice(`Đã đưa URL task #${taskId} vào hàng chạy lại`)
+      await seoApi.retryTask(task.id)
+      toast.success(`Đã đưa ${task.url} vào hàng chạy lại`)
       await loadAll(days, selectedRunId)
-    } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
-      setError(msg || 'Không thể chạy lại URL này')
+    } catch (err) {
+      toast.error(extractApiError(err, 'Không thể chạy lại URL này'))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
-  async function handleRollback(item: SeoHistoryItem) {
-    const confirmed = window.confirm(`Khôi phục WordPress #${item.wpPostId} (${item.url}) về nguyên bản trước khi tối ưu?`)
-    if (!confirmed) return
-    setBusy(true)
+  async function confirmRollback() {
+    if (!rollbackTarget) return
+    setBusyAction(`rollback-${rollbackTarget.id}`)
     try {
-      await seoApi.rollbackHistory(item.id)
-      setNotice(`Đã Rollback thành công #${item.wpPostId} về bản gốc và xóa LiteSpeed Cache`)
+      await seoApi.rollbackHistory(rollbackTarget.id)
+      toast.success(`Đã Rollback #${rollbackTarget.wpPostId} về nguyên bản và xóa LiteSpeed Cache`)
+      setRollbackTarget(null)
       await loadAll(days, selectedRunId)
-    } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
-      setError(msg || 'Rollback thất bại')
+    } catch (err) {
+      toast.error(extractApiError(err, 'Rollback thất bại'))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
@@ -274,399 +365,664 @@ export function SeoDashboardPage() {
         ? 100
         : 0
 
+  const kpiCards = kpis
+    ? [
+      {
+        label: `Clicks (${days} ngày)`,
+        value: formatNumber(kpis.clicks),
+        deltaText: `${kpis.clicksDeltaPct >= 0 ? '+' : ''}${kpis.clicksDeltaPct}% vs kỳ trước`,
+        positive: kpis.clicksDeltaPct > 0,
+        negative: kpis.clicksDeltaPct < 0,
+        icon: <MousePointerClick className="h-4 w-4 text-primary" />,
+      },
+      {
+        label: `Impressions (${days} ngày)`,
+        value: formatNumber(kpis.impressions),
+        deltaText: `${kpis.impressionsDeltaPct >= 0 ? '+' : ''}${kpis.impressionsDeltaPct}% vs kỳ trước`,
+        positive: kpis.impressionsDeltaPct > 0,
+        negative: kpis.impressionsDeltaPct < 0,
+        icon: <Eye className="h-4 w-4 text-sky-600 dark:text-sky-400" />,
+      },
+      {
+        label: 'CTR trung bình',
+        value: `${(kpis.ctr * 100).toFixed(2)}%`,
+        deltaText: `${kpis.ctrDeltaPct >= 0 ? '+' : ''}${kpis.ctrDeltaPct.toFixed(2)} điểm %`,
+        positive: kpis.ctrDeltaPct > 0,
+        negative: kpis.ctrDeltaPct < 0,
+        icon: <Percent className="h-4 w-4 text-violet-600 dark:text-violet-400" />,
+      },
+      {
+        label: 'Vị trí trung bình',
+        value: kpis.position > 0 ? kpis.position.toFixed(1) : '—',
+        deltaText: `${kpis.positionDelta > 0 ? `+${kpis.positionDelta}` : kpis.positionDelta} bậc`,
+        positive: kpis.positionDelta < 0,
+        negative: kpis.positionDelta > 0,
+        icon: <Target className="h-4 w-4 text-amber-600 dark:text-amber-400" />,
+      },
+    ]
+    : []
+
   return (
-    <section className="seo-page">
-      <header className="seo-header">
-        <div>
-          <p className="eyebrow">iHome SEO Command Center · {overview?.siteUrl || cfg?.siteUrl || 'Chưa chọn GSC Property'}</p>
-          <h1>SEO Performance &amp; Auto-Optimization</h1>
-        </div>
-        <div className="seo-header-actions">
-          {cfg && (
-            <button
-              type="button"
-              className={`seo-dryrun-toggle ${cfg.dryRun ? 'is-on' : 'is-off'}`}
-              disabled={busy}
-              onClick={() => void toggleDryRun()}
-              title="Lưu trực tiếp vào job SEO chính (áp dụng cho cả bấm tay và lịch Cron)"
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow={overview?.siteUrl || cfg?.siteUrl || 'Chưa chọn Search Console Property'}
+        title="SEO Performance & Auto-Optimization"
+        description="Phân tích Google Search Console, tối ưu Rank Math an toàn và đo hiệu quả sau 28 ngày"
+        actions={
+          <>
+            {cfg && (
+              <div
+                className={cn(
+                  'inline-flex h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium',
+                  cfg.dryRun
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                    : 'border-primary/40 bg-primary/10 text-primary',
+                )}
+                title="Đồng bộ trực tiếp vào job SEO chính (áp dụng cả bấm tay và lịch Cron)"
+              >
+                <span>Dry-Run: {cfg.dryRun ? 'BẬT' : 'TẮT'}</span>
+                <Switch
+                  checked={cfg.dryRun}
+                  disabled={busyAction === 'dry-run'}
+                  aria-label="Bật/tắt chế độ Dry-Run"
+                  onCheckedChange={(checked) => void toggleDryRun(checked)}
+                />
+              </div>
+            )}
+
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Cài đặt Job SEO"
+              title="Cài đặt nhanh Job SEO"
+              onClick={() => setSettingsOpen(true)}
             >
-              Dry-Run: {cfg.dryRun ? 'BẬT (An toàn)' : 'TẮT (Live)'}
-            </button>
-          )}
-          <button type="button" className="seo-btn-secondary" onClick={() => setShowSettings((v) => !v)}>
-            Cài đặt nhanh
-          </button>
-          <button
-            type="button"
-            className="seo-btn-secondary"
-            disabled={busy || isRunning}
-            onClick={() => void triggerRun('SYNC_ONLY')}
-          >
-            Chỉ đồng bộ GSC
-          </button>
-          <button
-            type="button"
-            className="seo-btn-primary"
-            disabled={busy || isRunning}
-            onClick={() => void triggerRun('SYNC_AND_OPTIMIZE')}
-          >
-            {isRunning ? 'Đang chạy...' : 'Đồng bộ & Chạy'}
-          </button>
+              <SlidersHorizontal className="h-4 w-4" />
+            </Button>
+
+            <Button
+              variant="outline"
+              loading={busyAction === 'SYNC_ONLY'}
+              disabled={isRunning || busyAction !== null}
+              onClick={() => void triggerRun('SYNC_ONLY')}
+            >
+              <RefreshCw className="h-4 w-4" />
+              Đồng bộ GSC
+            </Button>
+
+            <Button
+              loading={busyAction === 'SYNC_AND_OPTIMIZE' || isRunning}
+              disabled={busyAction !== null && busyAction !== 'SYNC_AND_OPTIMIZE'}
+              onClick={() => void triggerRun('SYNC_AND_OPTIMIZE')}
+            >
+              <Play className="h-4 w-4" />
+              {isRunning ? 'Đang chạy…' : 'Đồng bộ & Chạy'}
+            </Button>
+          </>
+        }
+      />
+
+      {/* 4 Balanced KPI Cards */}
+      {loading ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-28 rounded-xl" />
+          ))}
         </div>
-      </header>
-
-      {error && <p className="automation-error" role="alert">{error}</p>}
-      {notice && <p className="automation-success" role="status">{notice}</p>}
-
-      {showSettings && cfg && (
-        <section className="seo-card">
-          <div className="seo-card-header">
-            <h2>Cài đặt Job SEO chính</h2>
-            <span className="seo-muted">Lịch kế tiếp: {configRes?.nextExecutionAt ? new Date(configRes.nextExecutionAt).toLocaleString('vi-VN') : '—'}</span>
-          </div>
-          <div className="seo-settings-drawer">
-            <label>
-              <span>Tự động áp dụng Meta (khi tắt Dry-Run)</span>
-              <input
-                type="checkbox"
-                checked={cfg.autoApplyMeta}
-                onChange={(e) => void saveQuickSettings({ autoApplyMeta: e.target.checked })}
-              />
-            </label>
-            <label>
-              <span>Số URL tối đa mỗi đợt (1–20)</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                defaultValue={cfg.maxUrlsPerRun}
-                onBlur={(e) => void saveQuickSettings({ maxUrlsPerRun: Number(e.target.value) })}
-              />
-            </label>
-            <label>
-              <span>Ngưỡng tự tin AI tối thiểu (0–100)</span>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                defaultValue={cfg.minConfidenceScore}
-                onBlur={(e) => void saveQuickSettings({ minConfidenceScore: Number(e.target.value) })}
-              />
-            </label>
-
-            <div className="seo-zalo-groups">
-              <strong>Nhóm Zalo OA nhận báo cáo:</strong>
-              {zaloGroups.length === 0 ? (
-                <span className="seo-muted">Chưa kết nối Zalo OA hoặc chưa có nhóm GMF</span>
-              ) : (
-                zaloGroups.map((group) => {
-                  const checked = cfg.notifyZaloGroupIds.includes(group.groupId)
-                  return (
-                    <label key={group.groupId} className="seo-checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          const next = e.target.checked
-                            ? [...cfg.notifyZaloGroupIds, group.groupId]
-                            : cfg.notifyZaloGroupIds.filter((id) => id !== group.groupId)
-                          void saveQuickSettings({ notifyZaloGroupIds: next })
-                        }}
-                      />
-                      <span>{group.name}</span>
-                    </label>
-                  )
-                })
-              )}
-            </div>
-          </div>
-        </section>
-      )}
-
-      {kpis && (
-        <div className="seo-kpi-grid">
-          <article className="seo-kpi-card">
-            <span className="seo-kpi-label">Clicks ({days} ngày)</span>
-            <span className="seo-kpi-value">{kpis.clicks.toLocaleString('en-US')}</span>
-            <span className={`seo-kpi-delta ${kpis.clicksDeltaPct > 0 ? 'up' : kpis.clicksDeltaPct < 0 ? 'down' : 'flat'}`}>
-              {kpis.clicksDeltaPct >= 0 ? '+' : ''}{kpis.clicksDeltaPct}% vs kỳ trước
-            </span>
-          </article>
-          <article className="seo-kpi-card">
-            <span className="seo-kpi-label">Impressions ({days} ngày)</span>
-            <span className="seo-kpi-value">{kpis.impressions.toLocaleString('en-US')}</span>
-            <span className={`seo-kpi-delta ${kpis.impressionsDeltaPct > 0 ? 'up' : kpis.impressionsDeltaPct < 0 ? 'down' : 'flat'}`}>
-              {kpis.impressionsDeltaPct >= 0 ? '+' : ''}{kpis.impressionsDeltaPct}% vs kỳ trước
-            </span>
-          </article>
-          <article className="seo-kpi-card">
-            <span className="seo-kpi-label">CTR trung bình</span>
-            <span className="seo-kpi-value">{(kpis.ctr * 100).toFixed(2)}%</span>
-            <span className={`seo-kpi-delta ${kpis.ctrDeltaPct > 0 ? 'up' : kpis.ctrDeltaPct < 0 ? 'down' : 'flat'}`}>
-              {kpis.ctrDeltaPct >= 0 ? '+' : ''}{kpis.ctrDeltaPct.toFixed(2)} đ%
-            </span>
-          </article>
-          <article className="seo-kpi-card">
-            <span className="seo-kpi-label">Vị trí trung bình</span>
-            <span className="seo-kpi-value">{kpis.position > 0 ? kpis.position.toFixed(1) : '—'}</span>
-            <span className={`seo-kpi-delta ${kpis.positionDelta < 0 ? 'up' : kpis.positionDelta > 0 ? 'down' : 'flat'}`}>
-              {kpis.positionDelta > 0 ? `+${kpis.positionDelta}` : kpis.positionDelta} bậc
-            </span>
-          </article>
-          <article className="seo-kpi-card">
-            <span className="seo-kpi-label">Hiệu quả sau 28 ngày</span>
-            <span className="seo-kpi-value">
-              {impact ? `${impact.improved}/${impact.evaluated}` : '0/0'}
-            </span>
-            <span className="seo-kpi-delta flat">
-              {overview?.pendingReviewCount ?? 0} URL đang chờ duyệt
-            </span>
-          </article>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {kpiCards.map((kpi) => (
+            <Card key={kpi.label}>
+              <CardContent className="flex flex-col justify-between gap-3 p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">{kpi.label}</span>
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-muted">{kpi.icon}</span>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-2xl font-bold tracking-tight text-foreground tabular-nums">{kpi.value}</p>
+                  <p
+                    className={cn(
+                      'inline-flex items-center gap-0.5 text-xs font-medium tabular-nums',
+                      kpi.positive
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : kpi.negative
+                          ? 'text-destructive'
+                          : 'text-muted-foreground',
+                    )}
+                  >
+                    {kpi.positive && <ArrowUpRight className="h-3.5 w-3.5" />}
+                    {kpi.negative && <ArrowDownRight className="h-3.5 w-3.5" />}
+                    {kpi.deltaText}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
         </div>
       )}
 
+      {/* Recharts Trend Chart */}
       <SeoTrendChart series={overview?.dailySeries || []} days={days} onChangeDays={setDays} />
 
-      <div className="seo-card">
-        <div className="seo-tabs">
-          <button type="button" className={tab === 'runs' ? 'active' : ''} onClick={() => setTab('runs')}>
-            Đợt chạy &amp; Chờ duyệt ({overview?.pendingReviewCount ?? 0})
-          </button>
-          <button type="button" className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>
-            Lịch sử &amp; Impact 28d ({history.length})
-          </button>
-          <button type="button" className={tab === 'articles' ? 'active' : ''} onClick={() => setTab('articles')}>
-            Bài mới AI ({articles.length})
-          </button>
-        </div>
+      {/* Main Operations Card with Compact Impact Strip + 3 Tabs */}
+      <Card>
+        <CardHeader className="gap-4 border-b border-border pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Badge variant="default">
+                <Sparkles className="h-3 w-3" />
+                Hiệu quả 28 ngày: {impact ? `${impact.improved}/${impact.evaluated} cải thiện` : '0/0'}
+              </Badge>
+              {(overview?.pendingReviewCount ?? 0) > 0 && (
+                <Badge variant="warning">{overview?.pendingReviewCount} URL chờ duyệt</Badge>
+              )}
+              {impact && impact.declined > 0 && (
+                <Badge variant="destructive">{impact.declined} URL giảm cần xem xét Rollback</Badge>
+              )}
+            </div>
+            {configRes?.nextExecutionAt && (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                Lịch tự động kế tiếp: {formatDateVi(configRes.nextExecutionAt, true)}
+              </span>
+            )}
+          </div>
+        </CardHeader>
 
-        {tab === 'runs' && (
-          <div>
-            {runs.length > 0 && (
-              <div className="seo-run-progress">
-                <div>
-                  <label>
-                    Đợt chạy:{' '}
-                    <select value={selectedRunId ?? ''} onChange={(e) => void selectRun(Number(e.target.value))}>
-                      {runs.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          Run #{r.id} · {r.mode} · {r.dryRun ? 'Dry-Run' : 'Live'} · {r.status}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                {runDetail && (
-                  <>
-                    <div className="seo-progress-bar" aria-label="Tiến độ xử lý URL">
-                      <div className="seo-progress-fill" style={{ width: `${progressPct}%` }} />
+        <CardContent className="pt-5">
+          <Tabs defaultValue="runs">
+            <TabsList className="w-full justify-start overflow-x-auto sm:w-auto">
+              <TabsTrigger value="runs">
+                <Settings2 className="h-3.5 w-3.5" />
+                Đợt chạy &amp; Chờ duyệt ({overview?.pendingReviewCount ?? 0})
+              </TabsTrigger>
+              <TabsTrigger value="history">
+                <History className="h-3.5 w-3.5" />
+                Lịch sử &amp; Impact 28d ({history.length})
+              </TabsTrigger>
+              <TabsTrigger value="articles">
+                <FileText className="h-3.5 w-3.5" />
+                Bài mới AI ({articles.length})
+              </TabsTrigger>
+            </TabsList>
+
+            {/* Tab 1: Runs & Tasks */}
+            <TabsContent value="runs" className="space-y-4">
+              {runs.length > 0 && (
+                <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-3.5 lg:flex-row lg:items-center lg:justify-between">
+                  <div className="w-full max-w-sm">
+                    <Select
+                      value={selectedRunId ? String(selectedRunId) : undefined}
+                      onValueChange={(val) => void selectRun(Number(val))}
+                    >
+                      <SelectTrigger aria-label="Chọn đợt chạy SEO">
+                        <SelectValue placeholder="Chọn đợt chạy" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {runs.map((r) => (
+                          <SelectItem key={r.id} value={String(r.id)}>
+                            Run #{r.id} · {r.mode === 'SYNC_ONLY' ? 'Sync GSC' : 'Tối ưu'} · {r.dryRun ? 'Dry-Run' : 'Live'} · {r.status}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {runDetail && (
+                    <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground tabular-nums">
+                      <div className="flex items-center gap-2">
+                        <div className="h-2 w-32 overflow-hidden rounded-full bg-border">
+                          <div className="h-full bg-primary transition-all" style={{ width: `${progressPct}%` }} />
+                        </div>
+                        <span className="font-medium text-foreground">
+                          {runDetail.processedUrls}/{runDetail.totalUrls} URL
+                        </span>
+                      </div>
+                      <span>{formatNumber(runDetail.totalTokens)} tokens</span>
+                      <Badge variant={runDetail.notifiedAt ? 'success' : 'outline'}>
+                        Zalo: {runDetail.notifiedAt ? 'Đã gửi' : 'Chưa gửi'}
+                      </Badge>
                     </div>
-                    <span>
-                      {runDetail.processedUrls}/{runDetail.totalUrls} URL · {runDetail.totalTokens.toLocaleString('en-US')} tokens · Zalo:{' '}
-                      {runDetail.notifiedAt ? 'Đã gửi' : 'Chưa gửi'}
-                    </span>
-                  </>
-                )}
-              </div>
-            )}
+                  )}
+                </div>
+              )}
 
-            {!runDetail || runDetail.tasks.length === 0 ? (
-              <p className="seo-muted">Chưa có URL nào trong đợt chạy này.</p>
-            ) : (
-              <div className="seo-table-wrap">
-                <table className="seo-table">
-                  <thead>
-                    <tr>
-                      <th>URL</th>
-                      <th>Loại</th>
-                      <th>Vấn đề</th>
-                      <th>Trạng thái / Bước</th>
-                      <th>Tự tin</th>
-                      <th>Thao tác</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {runDetail.tasks.map((task) => (
-                      <tr key={task.id}>
-                        <td className="seo-url-cell">
-                          <a href={task.url} target="_blank" rel="noreferrer">{task.url}</a>
-                          {task.errorMessage && <div className="seo-muted">{task.errorMessage}</div>}
-                        </td>
-                        <td><span className="seo-badge">{task.postType || '—'}</span></td>
-                        <td><span className="seo-badge">{task.issueType}</span></td>
-                        <td>
-                          <span className={`seo-badge ${task.status}`}>{task.status}</span>
-                          <div className="seo-muted">{task.currentStep}</div>
-                        </td>
-                        <td>{task.confidenceScore !== null ? `${task.confidenceScore}%` : '—'}</td>
-                        <td>
-                          <div className="seo-row-actions">
-                            {task.proposalJson && (
-                              <button
-                                type="button"
-                                className="seo-btn-sm"
-                                onClick={() => {
-                                  setModalError('')
-                                  setSelectedTask(task)
-                                }}
+              {!runDetail || runDetail.tasks.length === 0 ? (
+                <EmptyState
+                  icon={<Sparkles className="h-5 w-5" />}
+                  title="Chưa có URL nào trong đợt chạy này"
+                  description='Bấm "Đồng bộ & Chạy" để hệ thống phân tích Google Search Console và tạo danh sách đề xuất tối ưu.'
+                />
+              ) : (
+                <div className="overflow-hidden rounded-lg border border-border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>URL</TableHead>
+                        <TableHead>Loại / Vấn đề</TableHead>
+                        <TableHead>Trạng thái</TableHead>
+                        <TableHead className="text-right">Tự tin</TableHead>
+                        <TableHead className="text-right">Thao tác</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {runDetail.tasks.map((task) => (
+                        <TableRow key={task.id}>
+                          <TableCell className="max-w-[320px]">
+                            <a
+                              href={task.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={task.url}
+                              className="block truncate font-mono text-xs text-foreground hover:text-primary hover:underline"
+                            >
+                              {task.url}
+                            </a>
+                            {task.errorMessage && (
+                              <p className="mt-0.5 truncate text-xs text-destructive" title={task.errorMessage}>
+                                {task.errorMessage}
+                              </p>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge variant="secondary">{task.postType || '—'}</Badge>
+                              <Badge variant="outline">{task.issueType}</Badge>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="space-y-0.5">
+                              {taskStatusBadge(task.status)}
+                              <p className="font-mono text-[11px] text-muted-foreground">{task.currentStep}</p>
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right text-xs font-medium tabular-nums">
+                            {task.confidenceScore !== null ? `${task.confidenceScore}%` : '—'}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {task.proposalJson && (
+                                <Button
+                                  size="sm"
+                                  variant={task.status === 'APPLIED' ? 'outline' : 'default'}
+                                  onClick={() => {
+                                    setModalError('')
+                                    setSelectedTask(task)
+                                  }}
+                                >
+                                  {task.status === 'APPLIED' ? 'Xem Diff' : 'Xem / Duyệt'}
+                                </Button>
+                              )}
+                              {task.status === 'FAILED' && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  loading={busyAction === `retry-${task.id}`}
+                                  onClick={() => void handleRetry(task)}
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  Retry
+                                </Button>
+                              )}
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                aria-label={`Xem log Task #${task.id}`}
+                                title="Xem Log chi tiết"
+                                onClick={() => void openLogsDrawer(task)}
                               >
-                                {task.status === 'APPLIED' ? 'Xem Diff' : 'Xem / Duyệt'}
-                              </button>
+                                <ScrollText className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </TabsContent>
+
+            {/* Tab 2: History & 28d Impact */}
+            <TabsContent value="history">
+              {history.length === 0 ? (
+                <EmptyState
+                  icon={<History className="h-5 w-5" />}
+                  title="Chưa có lịch sử áp dụng nào"
+                  description="Các thay đổi được tự động áp dụng hoặc duyệt qua Approve & Apply sẽ lưu backup tại đây để hỗ trợ 1-Click Rollback."
+                />
+              ) : (
+                <div className="overflow-hidden rounded-lg border border-border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>URL &amp; Tiêu đề mới</TableHead>
+                        <TableHead>Phạm vi</TableHead>
+                        <TableHead>Ngày áp dụng</TableHead>
+                        <TableHead className="text-right">Clicks (Trước → 28d)</TableHead>
+                        <TableHead>Impact 28d</TableHead>
+                        <TableHead className="text-right">Thao tác</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {history.map((item) => (
+                        <TableRow key={item.id}>
+                          <TableCell className="max-w-[300px]">
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={item.url}
+                              className="block truncate font-mono text-xs text-foreground hover:text-primary hover:underline"
+                            >
+                              {item.url}
+                            </a>
+                            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                              {item.afterJson?.rankMath?.seoTitle || '—'}
+                            </p>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap gap-1">
+                              <Badge variant="secondary">{item.postType}</Badge>
+                              <Badge variant="outline">{item.actionScope}</Badge>
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground tabular-nums">
+                            <p>{formatDateVi(item.appliedAt)}</p>
+                            <p className="text-[11px]">by {item.appliedBy}</p>
+                          </TableCell>
+                          <TableCell className="text-right text-xs tabular-nums">
+                            <p className="font-medium text-foreground">
+                              {formatNumber(item.baselineClicks)} →{' '}
+                              {item.post28dClicks !== null ? formatNumber(item.post28dClicks) : '…'}
+                            </p>
+                            <p className="text-[11px] text-muted-foreground">
+                              CTR {(item.baselineCtr * 100).toFixed(2)}% →{' '}
+                              {item.post28dCtr !== null ? `${(item.post28dCtr * 100).toFixed(2)}%` : '…'}
+                            </p>
+                          </TableCell>
+                          <TableCell>
+                            {item.isRolledBack ? (
+                              <Badge variant="outline">Đã Rollback</Badge>
+                            ) : item.impactStatus ? (
+                              <Badge
+                                variant={
+                                  item.impactStatus === 'IMPROVED'
+                                    ? 'success'
+                                    : item.impactStatus === 'DECLINED'
+                                      ? 'destructive'
+                                      : 'secondary'
+                                }
+                              >
+                                {item.impactStatus}
+                              </Badge>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">Chờ đủ 28 ngày</span>
                             )}
-                            {task.status === 'FAILED' && (
-                              <button type="button" className="seo-btn-sm" disabled={busy} onClick={() => void handleRetry(task.id)}>
-                                Retry
-                              </button>
-                            )}
-                            <button type="button" className="seo-btn-sm" onClick={() => void toggleLogs(task.id)}>
-                              Log
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setSelectedHistoryItem(item)}
+                              >
+                                Xem Diff
+                              </Button>
+                              {!item.isRolledBack && (
+                                <Button
+                                  size="sm"
+                                  variant="destructive-outline"
+                                  onClick={() => setRollbackTarget(item)}
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  Rollback
+                                </Button>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </TabsContent>
+
+            {/* Tab 3: AI Tracked Articles */}
+            <TabsContent value="articles">
+              {articles.length === 0 ? (
+                <EmptyState
+                  icon={<FileText className="h-5 w-5" />}
+                  title="Chưa có bài viết nào được ghi nhận"
+                  description="Các bài viết tạo tự động từ SeoArticleWorkflow sẽ tự động hiển thị tại đây và cập nhật permalink thật khi xuất bản."
+                />
+              ) : (
+                <div className="overflow-hidden rounded-lg border border-border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Bài viết</TableHead>
+                        <TableHead>Trạng thái WP</TableHead>
+                        <TableHead>Từ khóa chính</TableHead>
+                        <TableHead className="text-right">Clicks</TableHead>
+                        <TableHead className="text-right">Impressions</TableHead>
+                        <TableHead className="text-right">CTR</TableHead>
+                        <TableHead className="text-right">Vị trí</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {articles.map((art) => (
+                        <TableRow key={art.id}>
+                          <TableCell className="max-w-[300px]">
+                            <a
+                              href={art.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={art.title}
+                              className="block truncate font-medium text-foreground hover:text-primary hover:underline"
+                            >
+                              {art.title}
+                            </a>
+                            <p className="truncate font-mono text-[11px] text-muted-foreground">{art.url}</p>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={art.wpStatus === 'publish' ? 'success' : 'warning'}>{art.wpStatus}</Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{art.focusKeyword || '—'}</TableCell>
+                          <TableCell className="text-right text-xs font-medium tabular-nums">
+                            {formatNumber(art.clicks)}
+                          </TableCell>
+                          <TableCell className="text-right text-xs tabular-nums">
+                            {formatNumber(art.impressions)}
+                          </TableCell>
+                          <TableCell className="text-right text-xs tabular-nums">
+                            {art.ctr !== null ? `${(art.ctr * 100).toFixed(2)}%` : '—'}
+                          </TableCell>
+                          <TableCell className="text-right text-xs tabular-nums">
+                            {art.position !== null ? art.position.toFixed(1) : '—'}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </TabsContent>
+          </Tabs>
+        </CardContent>
+      </Card>
+
+      {/* Quick Settings Slide-over Sheet */}
+      <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
+        <SheetContent>
+          <SheetHeader>
+            <SheetTitle>Cài đặt Job SEO chính</SheetTitle>
+            <SheetDescription>
+              Lịch kế tiếp: {formatDateVi(configRes?.nextExecutionAt, true)} ({configRes?.timezone || 'Asia/Ho_Chi_Minh'})
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-5">
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/30 p-3.5">
+              <div>
+                <p className="text-sm font-medium text-foreground">Tự động áp dụng SEO Meta</p>
+                <p className="text-xs text-muted-foreground">
+                  Chỉ có hiệu lực khi tắt Dry-Run và đề xuất đạt 100% Guardrail
+                </p>
+              </div>
+              <Switch checked={draftAutoApply} onCheckedChange={setDraftAutoApply} />
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="seo-max-urls">Số URL tối đa / đợt (1–20)</Label>
+                <Input
+                  id="seo-max-urls"
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={draftMaxUrls}
+                  onChange={(e) => setDraftMaxUrls(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="seo-min-conf">Ngưỡng tự tin AI (0–100)</Label>
+                <Input
+                  id="seo-min-conf"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={draftMinConf}
+                  onChange={(e) => setDraftMinConf(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <Label>Nhóm Zalo OA nhận báo cáo tóm tắt</Label>
+              {zaloGroups.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">
+                  Chưa kết nối Zalo OA hoặc chưa tải được danh sách nhóm GMF.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {zaloGroups.map((group) => {
+                    const checked = draftZaloIds.includes(group.groupId)
+                    return (
+                      <label
+                        key={group.groupId}
+                        className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-card p-2.5 text-xs hover:bg-muted/40"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setDraftZaloIds((prev) =>
+                              e.target.checked
+                                ? [...prev, group.groupId]
+                                : prev.filter((id) => id !== group.groupId),
+                            )
+                          }
+                          className="h-4 w-4 accent-[#72a440]"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-foreground">{group.name}</p>
+                          <p className="truncate font-mono text-[11px] text-muted-foreground">{group.groupId}</p>
+                        </div>
+                      </label>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </SheetBody>
+          <SheetFooter>
+            <Button variant="outline" onClick={() => setSettingsOpen(false)}>Hủy</Button>
+            <Button loading={busyAction === 'save-settings'} onClick={() => void saveQuickSettings()}>
+              Lưu cài đặt
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* Task Logs Slide-over Sheet */}
+      <Sheet
+        open={Boolean(logDrawerTask)}
+        onOpenChange={(open) => {
+          if (!open) setLogDrawerTask(null)
+        }}
+      >
+        <SheetContent>
+          <SheetHeader>
+            <SheetTitle>Nhật ký xử lý Task #{logDrawerTask?.id}</SheetTitle>
+            <SheetDescription className="break-all font-mono">{logDrawerTask?.url}</SheetDescription>
+          </SheetHeader>
+          <SheetBody>
+            {loadingLogs ? (
+              <div className="space-y-3">
+                {[1, 2, 3].map((i) => (
+                  <Skeleton key={i} className="h-14 w-full" />
+                ))}
+              </div>
+            ) : taskLogs.length === 0 ? (
+              <EmptyState icon={<ScrollText className="h-5 w-5" />} title="Chưa có log cho URL này" />
+            ) : (
+              <div className="space-y-3">
+                {taskLogs.map((log) => (
+                  <div key={log.id} className="rounded-lg border border-border bg-muted/20 p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Badge
+                          variant={
+                            log.level === 'ERROR' ? 'destructive' : log.level === 'WARN' ? 'warning' : 'info'
+                          }
+                        >
+                          {log.level}
+                        </Badge>
+                        <code className="font-mono text-[11px] text-foreground">{log.stepName}</code>
+                      </div>
+                      <span className="text-[11px] text-muted-foreground tabular-nums">
+                        {formatDateVi(log.createdAt, true)}
+                      </span>
+                    </div>
+                    <p className="mt-2 leading-relaxed text-foreground">{log.message}</p>
+                  </div>
+                ))}
               </div>
             )}
+          </SheetBody>
+        </SheetContent>
+      </Sheet>
 
-            {expandedLogTaskId !== null && (
-              <div className="seo-logs-panel">
-                <strong>Logs chi tiết Task #{expandedLogTaskId}</strong>
-                {taskLogs.length === 0 ? (
-                  <p className="seo-muted">Chưa có log.</p>
-                ) : (
-                  <ul>
-                    {taskLogs.map((log) => (
-                      <li key={log.id}>
-                        <code>[{log.level}] {log.stepName}</code> — {log.message} ({new Date(log.createdAt).toLocaleString('vi-VN')})
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {tab === 'history' && (
-          <div className="seo-table-wrap">
-            {history.length === 0 ? (
-              <p className="seo-muted">Chưa có thay đổi nào được áp dụng lên WordPress.</p>
-            ) : (
-              <table className="seo-table">
-                <thead>
-                  <tr>
-                    <th>URL</th>
-                    <th>Phạm vi</th>
-                    <th>Ngày áp dụng</th>
-                    <th>Baseline → 28 ngày sau</th>
-                    <th>Impact 28d</th>
-                    <th>Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {history.map((item) => (
-                    <tr key={item.id}>
-                      <td className="seo-url-cell">
-                        <a href={item.url} target="_blank" rel="noreferrer">{item.url}</a>
-                        <div className="seo-muted">
-                          Mới: {item.afterJson?.rankMath?.seoTitle || '—'}
-                        </div>
-                      </td>
-                      <td>
-                        <span className="seo-badge">{item.postType}</span>{' '}
-                        <span className="seo-badge">{item.actionScope}</span>
-                      </td>
-                      <td>
-                        {new Date(item.appliedAt).toLocaleDateString('vi-VN')}
-                        <div className="seo-muted">by {item.appliedBy}</div>
-                      </td>
-                      <td>
-                        Clicks: {item.baselineClicks} → {item.post28dClicks ?? '…'}
-                        <div className="seo-muted">
-                          CTR: {(item.baselineCtr * 100).toFixed(2)}% →{' '}
-                          {item.post28dCtr !== null ? `${(item.post28dCtr * 100).toFixed(2)}%` : '…'}
-                        </div>
-                      </td>
-                      <td>
-                        {item.isRolledBack ? (
-                          <span className="seo-badge">Đã Rollback</span>
-                        ) : item.impactStatus ? (
-                          <span className={`seo-badge ${item.impactStatus}`}>{item.impactStatus}</span>
-                        ) : (
-                          <span className="seo-muted">Chờ đủ 28 ngày</span>
-                        )}
-                      </td>
-                      <td>
-                        {!item.isRolledBack && (
-                          <button
-                            type="button"
-                            className="seo-btn-danger"
-                            disabled={busy}
-                            onClick={() => void handleRollback(item)}
-                          >
-                            1-Click Rollback
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        )}
-
-        {tab === 'articles' && (
-          <div className="seo-table-wrap">
-            {articles.length === 0 ? (
-              <p className="seo-muted">Chưa có bài viết nào được ghi nhận từ SeoArticleWorkflow.</p>
-            ) : (
-              <table className="seo-table">
-                <thead>
-                  <tr>
-                    <th>Bài viết</th>
-                    <th>Trạng thái WP</th>
-                    <th>Từ khóa chính</th>
-                    <th>Clicks (28d)</th>
-                    <th>Impressions</th>
-                    <th>CTR</th>
-                    <th>Vị trí</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {articles.map((art) => (
-                    <tr key={art.id}>
-                      <td className="seo-url-cell">
-                        <a href={art.url} target="_blank" rel="noreferrer">{art.title}</a>
-                        <div className="seo-muted">{art.url}</div>
-                      </td>
-                      <td><span className={`seo-badge ${art.wpStatus}`}>{art.wpStatus}</span></td>
-                      <td>{art.focusKeyword || '—'}</td>
-                      <td>{art.clicks ?? '—'}</td>
-                      <td>{art.impressions ?? '—'}</td>
-                      <td>{art.ctr !== null ? `${(art.ctr * 100).toFixed(2)}%` : '—'}</td>
-                      <td>{art.position !== null ? art.position.toFixed(1) : '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        )}
-      </div>
-
+      {/* Approve / Diff Dialog */}
       {selectedTask && (
         <SeoDiffModal
           task={selectedTask}
-          busy={busy}
+          busy={busyAction === 'approve' || busyAction === 'reject'}
           error={modalError}
           onClose={() => setSelectedTask(null)}
           onApprove={(overrides) => void handleApprove(overrides)}
           onReject={() => void handleReject()}
         />
       )}
-    </section>
+
+      {/* History Read-Only Diff Dialog */}
+      {selectedHistoryItem && (
+        <SeoHistoryDiffModal item={selectedHistoryItem} onClose={() => setSelectedHistoryItem(null)} />
+      )}
+
+      {/* Rollback Confirmation AlertDialog */}
+      <ConfirmDialog
+        open={Boolean(rollbackTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRollbackTarget(null)
+        }}
+        title="Xác nhận 1-Click Rollback"
+        description={`Khôi phục WordPress #${rollbackTarget?.wpPostId ?? ''} (${rollbackTarget?.url ?? ''}) về nguyên bản trước khi tối ưu${rollbackTarget?.actionScope === 'META_AND_FAQ' ? ' (bao gồm cả nội dung bài viết)' : ''} và xóa LiteSpeed Cache?`}
+        confirmLabel="Khôi phục nguyên bản"
+        variant="destructive"
+        loading={rollbackTarget !== null && busyAction === `rollback-${rollbackTarget.id}`}
+        onConfirm={confirmRollback}
+      />
+    </div>
   )
 }

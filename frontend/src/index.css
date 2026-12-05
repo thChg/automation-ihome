@@ -47,16 +47,6 @@
   --border: #e2e8f0;
   --input: #cbd5e1;
   --ring: #72a440;
-
-  /* Temporary aliases for legacy CSS files until removed in Task 7 */
-  --bg: var(--card);
-  --text: var(--muted-foreground);
-  --text-h: var(--foreground);
-  --accent: #72a440;
-  --accent-bg: rgba(114, 164, 64, 0.12);
-  --accent-border: rgba(114, 164, 64, 0.45);
-  --social-bg: #ffffff;
-  --code-bg: #f1f5f9;
 }
 
 .dark {
@@ -79,15 +69,6 @@
   --border: #262b38;
   --input: #333b4d;
   --ring: #7eb448;
-
-  --bg: var(--card);
-  --text: var(--muted-foreground);
-  --text-h: var(--foreground);
-  --accent: #7eb448;
-  --accent-bg: rgba(114, 164, 64, 0.18);
-  --accent-border: rgba(114, 164, 64, 0.5);
-  --social-bg: #161922;
-  --code-bg: #1e2330;
 }
 
 @layer base {

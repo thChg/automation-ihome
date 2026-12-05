@@ -9,7 +9,6 @@ import { ProfilePage } from './features/profile'
 import { AppLayout } from './components/AppLayout'
 import { AutomationIntegrationsPage, AutomationPage } from './features/automation'
 import { SeoDashboardPage } from './features/seo'
-import './App.css'
 
 function AppToaster() {
   const { theme } = useTheme()
