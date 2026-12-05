@@ -261,4 +261,37 @@ describe('SEO routes (Phase 1)', () => {
     const conflictRetry = await app.fetch(new Request('http://localhost/api/automation/seo/tasks/21/retry', { method: 'POST' }), env)
     expect(conflictRetry.status).toBe(409)
   })
+
+  it('POST /tasks/:id/retry resets started_at on old run, rolls back to FAILED if workflow launch throws, and GET /runs/:id computes live counters while RUNNING', async () => {
+    const { db, sqlite } = createTestD1()
+    const failingCreate = vi.fn(async () => {
+      throw new Error('Workflow binding unavailable')
+    })
+    const { app, env } = buildTestApp(db, failingCreate)
+
+    const cfgRes = await app.fetch(new Request('http://localhost/api/automation/seo/config'), env)
+    const cfg = (await cfgRes.json()) as { jobId: number }
+    const oldStart = new Date(Date.now() - 5 * 60 * 60_000).toISOString()
+    sqlite.prepare(`INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at) VALUES (1, 'e1', ?, 'SUCCESS', 'MANUAL', '{}', ?, ?)`).run(cfg.jobId, oldStart, oldStart)
+    sqlite.prepare(`INSERT INTO seo_optimization_runs (id, execution_id, site_url, mode, dry_run, status, total_urls, processed_urls, total_tokens, started_at) VALUES (1, 1, 'sc-domain:ihomestore.vn', 'SYNC_AND_OPTIMIZE', 1, 'PARTIAL_FAILED', 2, 0, 0, ?)`).run(oldStart)
+    sqlite.prepare(`INSERT INTO seo_url_tasks (id, run_id, url, issue_type, status, token_usage_json, created_at, updated_at) VALUES (30, 1, 'https://ihomestore.vn/done/', 'LOW_CTR', 'DRY_RUN_READY', '{"totalTokens":550}', ?, ?)`).run(oldStart, oldStart)
+    sqlite.prepare(`INSERT INTO seo_url_tasks (id, run_id, url, issue_type, status, created_at, updated_at) VALUES (31, 1, 'https://ihomestore.vn/fail/', 'LOW_CTR', 'FAILED', ?, ?)`).run(oldStart, oldStart)
+
+    const failRes = await app.fetch(new Request('http://localhost/api/automation/seo/tasks/31/retry', { method: 'POST' }), env)
+    expect(failRes.status).toBe(500)
+    const rolledBackRun = sqlite.prepare('SELECT status FROM seo_optimization_runs WHERE id = 1').get() as { status: string }
+    expect(rolledBackRun.status).toBe('FAILED')
+
+    failingCreate.mockResolvedValueOnce({ id: 'wf-ok' })
+    sqlite.prepare(`UPDATE seo_url_tasks SET status = 'FAILED' WHERE id = 31`).run()
+    const okRes = await app.fetch(new Request('http://localhost/api/automation/seo/tasks/31/retry', { method: 'POST' }), env)
+    expect(okRes.status).toBe(202)
+    const activeRun = sqlite.prepare('SELECT started_at FROM seo_optimization_runs WHERE id = 1').get() as { started_at: string }
+    expect(Date.now() - new Date(activeRun.started_at).getTime()).toBeLessThan(60_000)
+
+    const liveDetailRes = await app.fetch(new Request('http://localhost/api/automation/seo/runs/1'), env)
+    const liveDetail = (await liveDetailRes.json()) as { processedUrls: number; totalTokens: number }
+    expect(liveDetail.processedUrls).toBe(1)
+    expect(liveDetail.totalTokens).toBe(550)
+  })
 })

@@ -191,6 +191,36 @@ describe('applyTaskToWordPress & rollbackHistoryRecord', () => {
 
     await expect(rollbackHistoryRecord(env, wpAdapter, applied.historyId, 1)).rejects.toMatchObject({ status: 409 })
   })
+
+  it('normalizes pasted NFD Vietnamese overrides to NFC before writing to WordPress', async () => {
+    const { db, sqlite } = createTestD1()
+    seedTask(sqlite, { postType: 'post' })
+
+    const updateSeoMeta = vi.fn(async () => {})
+    const wpAdapter: WordPressSeoAdapter = {
+      resolveAndFetchByUrl: vi.fn(async () => null),
+      resolvePostStatusById: vi.fn(async () => null),
+      updateSeoMeta,
+      updatePostContent: vi.fn(async () => {}),
+      purgePostCache: vi.fn(async () => {}),
+      analyzePostSeo: vi.fn(async () => ({ ok: true })),
+    }
+    const env = { DB: db } as unknown as CloudflareEnv
+    const nfdTitle = 'Đánh giá ma\u0301y ta\u0306m nu\u031bo\u031b\u0301c chính hãng tại iHome Store'
+    const nfdDesc =
+      'So sánh các dòng ma\u0301y ta\u0306m nu\u031bo\u031b\u0301c chính hãng được ưa chuộng nhất, hướng dẫn chọn mua theo nhu cầu và bảo hành tận nơi tại iHome Store.'
+
+    await applyTaskToWordPress(env, wpAdapter, {
+      taskId: 10,
+      appliedBy: '1',
+      overrides: { seoTitle: nfdTitle, seoDescription: nfdDesc, applyFaq: false },
+    })
+
+    expect(updateSeoMeta).toHaveBeenCalledWith(505, {
+      seoTitle: nfdTitle.normalize('NFC'),
+      description: nfdDesc.normalize('NFC'),
+    })
+  })
 })
 
 describe('sendZaloRunSummary', () => {

@@ -203,4 +203,31 @@ describe('mergeFaqIntoContent', () => {
     expect(merged).not.toContain('<p>Cũ</p>')
     expect(merged).toContain('<p>Footer</p>')
   })
+
+  it('preserves preceding H2 sections, handles NFD FAQ headings, and avoids $ replacement corruption', () => {
+    const nfdFaqHeading = '<h2><strong>Ca\u0302u ho\u0309i thu\u031bo\u031b\u0300ng ga\u0323\u0306p</strong></h2>'
+    const html = [
+      '<p>Mở bài</p>',
+      '<h2>1. Tiêu chí chọn mua</h2>',
+      '<p>Nội dung mục 1 rất quan trọng</p>',
+      '<img src="/keep.jpg" alt="Giữ nguyên ảnh này" />',
+      '<h2>2. So sánh sản phẩm</h2>',
+      '<p>Bảng so sánh giữ nguyên</p>',
+      nfdFaqHeading,
+      '<h3>Câu cũ</h3><p>Trả lời cũ</p>',
+      '<h2>3. Liên hệ iHome Store</h2>',
+      '<p>Hotline 0905.663.883</p>',
+    ].join('\n')
+    const faqWithDollar = '<h2>Câu hỏi thường gặp</h2><h3>Giá bao nhiêu?</h3><p>Khoảng $& 100$.</p>'
+
+    const merged = mergeFaqIntoContent(html, faqWithDollar, 'replace')
+    expect(merged).toContain('<h2>1. Tiêu chí chọn mua</h2>')
+    expect(merged).toContain('Nội dung mục 1 rất quan trọng')
+    expect(merged).toContain('<img src="/keep.jpg" alt="Giữ nguyên ảnh này" />')
+    expect(merged).toContain('<h2>2. So sánh sản phẩm</h2>')
+    expect(merged).toContain('Bảng so sánh giữ nguyên')
+    expect(merged).not.toContain('Trả lời cũ')
+    expect(merged).toContain('Khoảng $& 100$.')
+    expect(merged).toContain('<h2>3. Liên hệ iHome Store</h2>')
+  })
 })

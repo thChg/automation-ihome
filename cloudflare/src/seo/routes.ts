@@ -105,11 +105,34 @@ function formatPrimaryConfigResponse(row: PrimarySeoJobRow) {
 
 export async function findActiveSeoRun(env: CloudflareEnv): Promise<{ id: number; started_at: string } | null> {
   const cutoffIso = new Date(Date.now() - STALE_RUN_TIMEOUT_MS).toISOString()
-  await env.DB.prepare(`
-    UPDATE seo_optimization_runs
-    SET status = 'FAILED', finished_at = ?
+  const staleRuns = await env.DB.prepare(`
+    SELECT id, execution_id FROM seo_optimization_runs
     WHERE status = 'RUNNING' AND started_at < ?
-  `).bind(nowIso(), cutoffIso).run()
+  `).bind(cutoffIso).all<{ id: number; execution_id: number }>()
+
+  if (staleRuns.results.length > 0) {
+    const ts = nowIso()
+    await env.DB.batch(
+      staleRuns.results.flatMap((row) => [
+        env.DB.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED', finished_at = ? WHERE id = ?`).bind(ts, row.id),
+        env.DB.prepare(`
+          UPDATE seo_url_tasks
+          SET status = 'FAILED', current_step = 'FAILED_STALE_RUN', error_message = 'Đợt chạy bị timeout quá 2 giờ', updated_at = ?
+          WHERE run_id = ? AND status IN ('QUEUED', 'RUNNING')
+        `).bind(ts, row.id),
+        env.DB.prepare(`
+          UPDATE automation_executions
+          SET status = 'FAILED', completed_at = ?, error_details = 'SEO optimization run expired (>2h)', updated_at = ?
+          WHERE id = ? AND status IN ('PENDING', 'RUNNING')
+        `).bind(ts, ts, row.execution_id),
+        env.DB.prepare(`
+          UPDATE automation_execution_queue
+          SET status = 'FAILED', updated_at = ?
+          WHERE execution_id = ? AND status IN ('PENDING', 'RUNNING')
+        `).bind(ts, row.execution_id),
+      ]),
+    )
+  }
 
   return env.DB.prepare(`
     SELECT id, started_at FROM seo_optimization_runs
@@ -223,7 +246,18 @@ seoRoutes.post('/runs', async (context) => {
     VALUES (?, 'PENDING', ?, ?, ?, ?)
   `).bind(execRow.id, timestamp, executionIdStr, timestamp, timestamp).run()
 
-  await dispatchExecution(context.env, execRow.id)
+  try {
+    await dispatchExecution(context.env, execRow.id)
+  } catch (dispatchError) {
+    const failTs = nowIso()
+    const errMsg = dispatchError instanceof Error ? dispatchError.message : String(dispatchError)
+    await context.env.DB.batch([
+      context.env.DB.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED', finished_at = ? WHERE id = ?`).bind(failTs, runRow.id),
+      context.env.DB.prepare(`UPDATE automation_executions SET status = 'FAILED', completed_at = ?, error_details = ?, updated_at = ? WHERE id = ?`).bind(failTs, errMsg.slice(0, 500), failTs, execRow.id),
+      context.env.DB.prepare(`UPDATE automation_execution_queue SET status = 'FAILED', updated_at = ? WHERE execution_id = ?`).bind(failTs, execRow.id),
+    ])
+    throw dispatchError
+  }
 
   return context.json(
     {
@@ -359,9 +393,38 @@ seoRoutes.get('/runs/:id', async (context) => {
   const tasks = await context.env.DB.prepare(`
     SELECT * FROM seo_url_tasks WHERE run_id = ? ORDER BY id ASC
   `).bind(id).all<Record<string, unknown>>()
+  const serializedRun = serializeRow<JsonRecord>(run)
+  const serializedTasks = serializeRows<JsonRecord>(tasks.results)
+
+  if (serializedRun.status === 'RUNNING') {
+    let processedUrls = 0
+    let appliedUrls = 0
+    let pendingApprovalUrls = 0
+    let skippedUrls = 0
+    let failedUrls = 0
+    let totalTokens = 0
+    for (const task of serializedTasks) {
+      const st = String(task.status || '')
+      if (st !== 'QUEUED' && st !== 'RUNNING') processedUrls += 1
+      if (st === 'APPLIED') appliedUrls += 1
+      if (st === 'PENDING_APPROVAL' || st === 'NEEDS_REVIEW' || st === 'DRY_RUN_READY') pendingApprovalUrls += 1
+      if (st === 'SKIPPED') skippedUrls += 1
+      if (st === 'FAILED') failedUrls += 1
+      const usage = task.tokenUsageJson as { totalTokens?: number } | null
+      totalTokens += Number(usage?.totalTokens || 0)
+    }
+    serializedRun.totalUrls = serializedTasks.length || serializedRun.totalUrls
+    serializedRun.processedUrls = processedUrls
+    serializedRun.appliedUrls = appliedUrls
+    serializedRun.pendingApprovalUrls = pendingApprovalUrls
+    serializedRun.skippedUrls = skippedUrls
+    serializedRun.failedUrls = failedUrls
+    serializedRun.totalTokens = totalTokens
+  }
+
   return context.json({
-    ...serializeRow<JsonRecord>(run),
-    tasks: serializeRows(tasks.results),
+    ...serializedRun,
+    tasks: serializedTasks,
   })
 })
 
@@ -444,21 +507,39 @@ seoRoutes.post('/tasks/:id/retry', async (context) => {
   const workflowInstanceId = `seo-retry-${task.id}-${Date.now()}`
   await context.env.DB.batch([
     context.env.DB.prepare(`
-      UPDATE seo_optimization_runs SET status = 'RUNNING', workflow_instance_id = ?, finished_at = NULL WHERE id = ?
-    `).bind(workflowInstanceId, task.run_id),
+      UPDATE seo_optimization_runs
+      SET status = 'RUNNING', workflow_instance_id = ?, started_at = ?, finished_at = NULL
+      WHERE id = ?
+    `).bind(workflowInstanceId, ts, task.run_id),
+    context.env.DB.prepare(`
+      UPDATE automation_executions
+      SET status = 'RUNNING', completed_at = NULL, updated_at = ?
+      WHERE id = ?
+    `).bind(ts, task.execution_id),
     context.env.DB.prepare(`
       UPDATE seo_url_tasks SET status = 'QUEUED', current_step = 'QUEUED', error_message = NULL, updated_at = ? WHERE id = ?
     `).bind(ts, task.id),
   ])
 
-  await context.env.SEO_OPT_WORKFLOW.create({
-    id: workflowInstanceId,
-    params: {
-      executionId: task.execution_id,
-      runId: task.run_id,
-      retryTaskId: task.id,
-    },
-  })
+  try {
+    await context.env.SEO_OPT_WORKFLOW.create({
+      id: workflowInstanceId,
+      params: {
+        executionId: task.execution_id,
+        runId: task.run_id,
+        retryTaskId: task.id,
+      },
+    })
+  } catch (workflowError) {
+    const failTs = nowIso()
+    const errMsg = workflowError instanceof Error ? workflowError.message : String(workflowError)
+    await context.env.DB.batch([
+      context.env.DB.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED', finished_at = ? WHERE id = ?`).bind(failTs, task.run_id),
+      context.env.DB.prepare(`UPDATE seo_url_tasks SET status = 'FAILED', current_step = 'FAILED', error_message = ?, updated_at = ? WHERE id = ?`).bind(errMsg.slice(0, 500), failTs, task.id),
+      context.env.DB.prepare(`UPDATE automation_executions SET status = 'FAILED', completed_at = ?, error_details = ?, updated_at = ? WHERE id = ?`).bind(failTs, errMsg.slice(0, 500), failTs, task.execution_id),
+    ])
+    throw workflowError
+  }
 
   return context.json({ taskId: task.id, runId: task.run_id, workflowInstanceId }, 202)
 })

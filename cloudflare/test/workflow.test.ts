@@ -74,6 +74,29 @@ describe('acquireRunLock', () => {
     const staleRow = sqlite.prepare(`SELECT status FROM seo_optimization_runs WHERE id = 1`).get() as { status: string }
     expect(staleRow.status).toBe('FAILED')
   })
+
+  it('expires orphaned QUEUED/RUNNING tasks and parent execution when a stale run is expired', async () => {
+    const { db, sqlite } = createTestD1()
+    const now = new Date('2026-12-05T12:00:00Z')
+    seedJobAndExecution(sqlite, { siteUrl: 'sc-domain:ihomestore.vn' })
+    const staleStart = new Date(now.getTime() - STALE_RUN_TIMEOUT_MS - 60 * 60_000).toISOString()
+
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_runs (id, execution_id, site_url, mode, dry_run, status, started_at)
+      VALUES (1, 10, 'sc-domain:ihomestore.vn', 'SYNC_AND_OPTIMIZE', 1, 'RUNNING', ?)
+    `).run(staleStart)
+    sqlite.prepare(`
+      INSERT INTO seo_url_tasks (id, run_id, url, issue_type, status, created_at, updated_at)
+      VALUES (77, 1, 'https://ihomestore.vn/stuck/', 'LOW_CTR', 'RUNNING', ?, ?)
+    `).run(staleStart, staleStart)
+
+    const res = await acquireRunLock(db, 2, now)
+    expect(res.acquired).toBe(true)
+    const stuckTask = sqlite.prepare('SELECT status FROM seo_url_tasks WHERE id = 77').get() as { status: string }
+    const stuckExec = sqlite.prepare('SELECT status FROM automation_executions WHERE id = 10').get() as { status: string }
+    expect(stuckTask.status).toBe('FAILED')
+    expect(stuckExec.status).toBe('FAILED')
+  })
 })
 
 describe('executeSeoOptimizationRun (Phase 1 Dry-Run & SYNC_ONLY)', () => {
@@ -401,5 +424,109 @@ describe('executeSeoOptimizationRun (Phase 1 Dry-Run & SYNC_ONLY)', () => {
     const run = sqlite.prepare('SELECT status, failed_urls FROM seo_optimization_runs WHERE id = 5').get() as { status: string; failed_urls: number }
     expect(run.status).toBe('COMPLETED')
     expect(run.failed_urls).toBe(0)
+  })
+
+  it('survives Cloudflare Workflow replay after step.sleep without reverting APPLIED to RUNNING, duplicating logs, or failing on Zalo error', async () => {
+    const { db, sqlite } = createTestD1()
+    seedJobAndExecution(sqlite, {
+      siteUrl: 'sc-domain:ihomestore.vn',
+      mode: 'SYNC_AND_OPTIMIZE',
+      dryRun: false,
+      autoApplyMeta: true,
+      minConfidenceScore: 80,
+      notifyZaloGroupIds: ['grp-1'],
+    })
+
+    const updateSeoMeta = vi.fn(async () => {})
+    const wpAdapter: WordPressSeoAdapter = {
+      resolveAndFetchByUrl: vi.fn(async (url: string) => ({
+        wpPostId: url.includes('u1') ? 401 : 402,
+        postType: 'product',
+        slug: url.includes('u1') ? 'u1' : 'u2',
+        link: url,
+        status: 'publish',
+        title: 'Robot hút bụi Ecovacs T30 Pro Omni chính hãng',
+        content: '<p>SP</p>',
+        excerpt: '',
+        rankMath: { focusKeyword: 'ecovacs t30 pro omni', seoTitle: 'Old', description: 'Old' },
+        hasFlatsomeShortcodes: false,
+        hasExistingFaq: false,
+      })),
+      resolvePostStatusById: vi.fn(async () => null),
+      updateSeoMeta,
+      updatePostContent: vi.fn(async () => {}),
+      analyzePostSeo: vi.fn(async () => ({ ok: true })),
+      purgePostCache: vi.fn(async () => {}),
+    }
+
+    // True Cloudflare Workflows replay simulator: each step.sleep suspends and replays from top with cached step.do results
+    const cache = new Map<string, unknown>()
+    const completedSleeps = new Set<string>()
+    const env = { DB: db } as unknown as CloudflareEnv
+    const deps = {
+      getGoogleToken: async () => 'tok',
+      createWpAdapter: async () => wpAdapter,
+      fetchDailyMetrics: async () => [{ date: '2026-12-01', clicks: 50, impressions: 1000, ctr: 0.05, position: 5 }],
+      fetchPageMetrics: async (_t: string, _s: string, start: string) =>
+        start >= '2026-11-01'
+          ? [
+            { url: 'https://ihomestore.vn/u1/', clicks: 5, impressions: 800, ctr: 0.006, position: 2.5 },
+            { url: 'https://ihomestore.vn/u2/', clicks: 6, impressions: 700, ctr: 0.008, position: 3.0 },
+          ]
+          : [],
+      fetchTopQueries: async () => [],
+      analyzeAi: async () => ({
+        proposal: {
+          reason: 'Low CTR',
+          action_scope: 'META_ONLY' as const,
+          new_rank_math_title: 'Robot Hút Bụi Ecovacs T30 Pro Omni Chính Hãng | iHome',
+          new_rank_math_description:
+            'Mua robot hút bụi Ecovacs T30 Pro Omni chính hãng, lực hút mạnh, tự giặt giẻ thông minh và bảo hành tận nơi tại iHome Store.',
+          suggested_faq_html: null,
+          content_recommendations: [],
+          confidence_score: 92,
+        },
+        tokenUsage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
+      }),
+      sendZaloSummary: async () => {
+        throw new Error('Zalo token expired')
+      },
+    }
+
+    class SleepInterrupt extends Error {}
+    for (let replay = 0; replay < 10; replay++) {
+      const replayStep = {
+        async do<T>(name: string, optionsOrFn: unknown, maybeFn?: () => Promise<T>): Promise<T> {
+          if (cache.has(name)) return cache.get(name) as T
+          const fn = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as () => Promise<T>
+          const result = await fn()
+          cache.set(name, result)
+          return result
+        },
+        async sleep(name: string): Promise<void> {
+          if (completedSleeps.has(name)) return
+          completedSleeps.add(name)
+          throw new SleepInterrupt(name)
+        },
+      }
+      try {
+        await executeSeoOptimizationRun(env, { executionId: 10 }, replayStep as never, deps)
+        break
+      } catch (err) {
+        if (err instanceof SleepInterrupt) continue
+        throw err
+      }
+    }
+
+    const tasks = sqlite.prepare('SELECT status FROM seo_url_tasks ORDER BY id ASC').all() as Array<{ status: string }>
+    expect(tasks.map((t) => t.status)).toEqual(['APPLIED', 'APPLIED'])
+
+    const run = sqlite.prepare('SELECT status, applied_urls, processed_urls FROM seo_optimization_runs LIMIT 1').get() as Record<string, unknown>
+    expect(run.status).toBe('COMPLETED')
+    expect(run.applied_urls).toBe(2)
+    expect(run.processed_urls).toBe(2)
+
+    const logCount = sqlite.prepare('SELECT COUNT(*) AS cnt FROM seo_task_logs').get() as { cnt: number }
+    expect(logCount.cnt).toBeLessThanOrEqual(6)
   })
 })

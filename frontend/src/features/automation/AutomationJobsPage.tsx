@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { automationApi } from '../../api'
 import type { AutomationJob } from '../../api'
 import { JobDraftForm } from './JobDraftForm'
@@ -28,12 +29,13 @@ function toJobDraft(job: AutomationJob): JobDraft {
 }
 
 export function AutomationJobsPage() {
+  const navigate = useNavigate()
   const [jobs, setJobs] = useState<AutomationJob[]>([])
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DISABLED'>('ALL')
-  const [typeFilter, setTypeFilter] = useState<'ALL' | 'SEO_ARTICLE_GENERATION' | 'ZALO_MESSAGING'>('ALL')
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'SEO_ARTICLE_GENERATION' | 'ZALO_MESSAGING' | 'SEO_GSC_OPTIMIZATION'>('ALL')
   const [selectedJob, setSelectedJob] = useState<AutomationJob | null>(null)
   const [editingJob, setEditingJob] = useState<AutomationJob | null>(null)
   const [deletingJobId, setDeletingJobId] = useState<number | null>(null)
@@ -192,7 +194,7 @@ export function AutomationJobsPage() {
           <option value="ALL">Tất cả trạng thái</option><option value="ACTIVE">Active</option><option value="DISABLED">Disabled</option>
         </select>
         <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as typeof typeFilter)} aria-label="Lọc loại job">
-          <option value="ALL">Tất cả loại</option><option value="SEO_ARTICLE_GENERATION">SEO article</option><option value="ZALO_MESSAGING">Zalo messaging</option>
+          <option value="ALL">Tất cả loại</option><option value="SEO_ARTICLE_GENERATION">SEO article</option><option value="SEO_GSC_OPTIMIZATION">SEO GSC Optimization</option><option value="ZALO_MESSAGING">Zalo messaging</option>
         </select>
       </div>
       {creating && (
@@ -208,11 +210,28 @@ export function AutomationJobsPage() {
       )}
       <div className="automation-panel">
         {filteredJobs.map((job) => (
-          <article className="automation-list-row job-list-item" key={job.id} onClick={() => openJobDetails(job)}>
+          <article
+            className="automation-list-row job-list-item"
+            key={job.id}
+            onClick={() => (job.jobType === 'SEO_GSC_OPTIMIZATION' ? void navigate('/seo') : openJobDetails(job))}
+          >
             <div><strong>{job.name}</strong><p>{job.jobType} · {job.status}</p></div>
             <div className="job-actions">
               <button type="button" className="job-action job-action-status" onClick={(event) => { event.stopPropagation(); void toggle(job) }}>{job.status === 'ACTIVE' ? 'Tắt' : 'Bật'}</button>
-              <button type="button" className="job-action job-action-secondary" onClick={(event) => { event.stopPropagation(); openJobEditor(job) }}>Cấu hình</button>
+              <button
+                type="button"
+                className="job-action job-action-secondary"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  if (job.jobType === 'SEO_GSC_OPTIMIZATION') {
+                    void navigate('/seo')
+                  } else {
+                    openJobEditor(job)
+                  }
+                }}
+              >
+                {job.jobType === 'SEO_GSC_OPTIMIZATION' ? 'Mở SEO' : 'Cấu hình'}
+              </button>
               <button type="button" className="job-action job-action-danger" disabled={deletingJobId === job.id} onClick={(event) => { event.stopPropagation(); void deleteJob(job) }}>{deletingJobId === job.id ? 'Đang xóa…' : 'Xóa'}</button>
             </div>
           </article>

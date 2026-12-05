@@ -20,7 +20,8 @@ const UNSUPPORTED_PREFIXES = [
 ]
 
 const FLATSOME_SHORTCODE_RE = /\[(section\b|ux_[a-z0-9_]*\b|row\b|col\b)/i
-const EXISTING_FAQ_HEADING_RE = /<h2\b[^>]*>[\s\S]*?câu\s+hỏi\s+thường\s+gặp[\s\S]*?<\/h2>/i
+const SINGLE_H2_RE = /<h2\b[^>]*>(?:(?!<\/?h2\b)[\s\S])*?<\/h2>/gi
+const FAQ_PHRASE_RE = /câu\s+hỏi\s+thường\s+gặp/i
 const FAQ_MARKER_START = '<!-- ihome-seo-faq:start -->'
 const FAQ_MARKER_END = '<!-- ihome-seo-faq:end -->'
 const FAQ_MARKER_BLOCK_RE = /<!--\s*ihome-seo-faq:start\s*-->[\s\S]*?<!--\s*ihome-seo-faq:end\s*-->/i
@@ -57,7 +58,15 @@ export function hasFlatsomeShortcodes(html: string): boolean {
 }
 
 export function hasExistingFaqSection(html: string): boolean {
-  return EXISTING_FAQ_HEADING_RE.test((html || '').normalize('NFC'))
+  const source = html || ''
+  SINGLE_H2_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = SINGLE_H2_RE.exec(source)) !== null) {
+    if (FAQ_PHRASE_RE.test(match[0].normalize('NFC'))) {
+      return true
+    }
+  }
+  return false
 }
 
 function validateFaqHtml(faqHtml: string): string[] {
@@ -186,18 +195,21 @@ export function mergeFaqIntoContent(html: string, faqHtml: string, mode: 'append
 
   if (mode === 'replace') {
     if (FAQ_MARKER_BLOCK_RE.test(current)) {
-      return current.replace(FAQ_MARKER_BLOCK_RE, wrapped)
+      return current.replace(FAQ_MARKER_BLOCK_RE, () => wrapped)
     }
-    const headingMatch = EXISTING_FAQ_HEADING_RE.exec(current)
-    if (headingMatch && typeof headingMatch.index === 'number') {
-      const startIndex = headingMatch.index
-      const afterHeadingIndex = startIndex + headingMatch[0].length
-      const rest = current.slice(afterHeadingIndex)
-      const nextH2Match = /<h2\b/i.exec(rest)
-      const endIndex = nextH2Match ? afterHeadingIndex + nextH2Match.index : current.length
-      const before = current.slice(0, startIndex).replace(/\s+$/, '')
-      const after = current.slice(endIndex).replace(/^\s+/, '')
-      return [before, wrapped, after].filter(Boolean).join('\n')
+    SINGLE_H2_RE.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = SINGLE_H2_RE.exec(current)) !== null) {
+      if (FAQ_PHRASE_RE.test(match[0].normalize('NFC'))) {
+        const startIndex = match.index
+        const afterHeadingIndex = startIndex + match[0].length
+        const rest = current.slice(afterHeadingIndex)
+        const nextH2Match = /<h2\b/i.exec(rest)
+        const endIndex = nextH2Match ? afterHeadingIndex + nextH2Match.index : current.length
+        const before = current.slice(0, startIndex).replace(/\s+$/, '')
+        const after = current.slice(endIndex).replace(/^\s+/, '')
+        return [before, wrapped, after].filter(Boolean).join('\n')
+      }
     }
   }
 

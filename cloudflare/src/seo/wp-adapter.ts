@@ -88,20 +88,36 @@ function unwrapMcpResult(rpc: { error?: { message?: string }; result?: { isError
   }
   const result = rpc.result
   if (!result) return {}
-  if (result.structuredContent && typeof result.structuredContent === 'object') {
-    return result.structuredContent as Record<string, unknown>
-  }
+
   const text = result.content?.map((c) => c.text || '').join('\n').trim() || ''
   if (result.isError) {
-    throw new Error(text || 'WordPress MCP ability returned error')
+    const structuredMsg = result.structuredContent && typeof result.structuredContent === 'object'
+      ? JSON.stringify(result.structuredContent)
+      : ''
+    throw new Error(text || structuredMsg || 'WordPress MCP ability returned error')
   }
-  if (!text) return {}
-  try {
-    const parsed = JSON.parse(text) as unknown
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : { value: parsed }
-  } catch {
-    return { rawText: text }
+
+  let parsedObj: Record<string, unknown>
+  if (result.structuredContent && typeof result.structuredContent === 'object') {
+    parsedObj = result.structuredContent as Record<string, unknown>
+  } else if (!text) {
+    return {}
+  } else {
+    try {
+      const parsed = JSON.parse(text) as unknown
+      parsedObj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : { value: parsed }
+    } catch {
+      return { rawText: text }
+    }
   }
+
+  if (parsedObj.success === false) {
+    throw new Error(String(parsedObj.message || parsedObj.error || 'WordPress MCP ability returned success=false'))
+  }
+  if (parsedObj.success === true && parsedObj.data && typeof parsedObj.data === 'object' && !Array.isArray(parsedObj.data)) {
+    return parsedObj.data as Record<string, unknown>
+  }
+  return parsedObj
 }
 
 export class McpWordPressSeoAdapter implements WordPressSeoAdapter {

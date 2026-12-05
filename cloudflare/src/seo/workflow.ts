@@ -268,18 +268,32 @@ export async function acquireRunLock(
 ): Promise<{ acquired: boolean; expiredRunIds: number[] }> {
   const cutoffIso = new Date(now.getTime() - STALE_RUN_TIMEOUT_MS).toISOString()
   const staleRows = await db.prepare(`
-    SELECT id FROM seo_optimization_runs
+    SELECT id, execution_id FROM seo_optimization_runs
     WHERE status = 'RUNNING' AND id != ? AND started_at < ?
-  `).bind(currentRunId, cutoffIso).all<{ id: number }>()
+  `).bind(currentRunId, cutoffIso).all<{ id: number; execution_id: number }>()
 
   const expiredRunIds = staleRows.results.map((r) => r.id)
-  if (expiredRunIds.length > 0) {
+  if (staleRows.results.length > 0) {
     const ts = now.toISOString()
-    await db.batch(
-      expiredRunIds.map((id) =>
-        db.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED', finished_at = ? WHERE id = ?`).bind(ts, id),
-      ),
-    )
+    const statements = staleRows.results.flatMap((row) => [
+      db.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED', finished_at = ? WHERE id = ?`).bind(ts, row.id),
+      db.prepare(`
+        UPDATE seo_url_tasks
+        SET status = 'FAILED', current_step = 'FAILED_STALE_RUN', error_message = 'Đợt chạy bị timeout quá 2 giờ', updated_at = ?
+        WHERE run_id = ? AND status IN ('QUEUED', 'RUNNING')
+      `).bind(ts, row.id),
+      db.prepare(`
+        UPDATE automation_executions
+        SET status = 'FAILED', completed_at = ?, error_details = 'SEO optimization run expired (>2h)', updated_at = ?
+        WHERE id = ? AND status IN ('PENDING', 'RUNNING')
+      `).bind(ts, ts, row.execution_id),
+      db.prepare(`
+        UPDATE automation_execution_queue
+        SET status = 'FAILED', updated_at = ?
+        WHERE execution_id = ? AND status IN ('PENDING', 'RUNNING')
+      `).bind(ts, row.execution_id),
+    ])
+    await db.batch(statements)
   }
 
   const otherActive = await db.prepare(`
@@ -446,8 +460,10 @@ async function syncGscAndCreateTasks(
       WHERE is_rolled_back = 0 AND applied_at >= ?
     `).bind(cooldownCutoff).all<{ url: string }>(),
     env.DB.prepare(`
-      SELECT DISTINCT url FROM seo_url_tasks
-      WHERE status IN ('PENDING_APPROVAL', 'RUNNING', 'QUEUED')
+      SELECT DISTINCT t.url FROM seo_url_tasks t
+      JOIN seo_optimization_runs r ON r.id = t.run_id
+      WHERE t.status = 'PENDING_APPROVAL'
+         OR (t.status IN ('RUNNING', 'QUEUED') AND r.status = 'RUNNING')
     `).all<{ url: string }>(),
   ])
 
@@ -499,42 +515,50 @@ export async function processSingleUrlTask(
   periods: { currentStart: string; currentEnd: string },
   deps: WorkflowDeps,
 ): Promise<void> {
-  const taskRow = await env.DB.prepare(`
-    SELECT id, run_id, url, issue_type, before_json FROM seo_url_tasks WHERE id = ?
-  `).bind(taskId).first<{ id: number; run_id: number; url: string; issue_type: SeoIssueType; before_json: string | null }>()
-  if (!taskRow) return
-
-  const existingBefore = taskRow.before_json ? (JSON.parse(taskRow.before_json) as Record<string, unknown>) : {}
-  const gscBaseline = (existingBefore.gscBaseline || {
-    clicks: 0,
-    impressions: 0,
-    ctr: 0,
-    position: 0,
-    prevClicks: 0,
-    prevImpressions: 0,
-    prevCtr: 0,
-    prevPosition: 0,
-  }) as {
-    clicks: number
-    impressions: number
-    ctr: number
-    position: number
-    prevClicks: number
-    prevImpressions: number
-    prevCtr: number
-    prevPosition: number
-  }
-
   try {
-    await env.DB.prepare(`
-      UPDATE seo_url_tasks SET status = 'RUNNING', current_step = 'FETCHING_WP', error_message = NULL, updated_at = ?
-      WHERE id = ?
-    `).bind(nowIso(), taskId).run()
-
     const fetchResult = await step.do(`fetch-wp-${taskId}`, WP_RETRY_OPTIONS, async () => {
+      const taskRow = await env.DB.prepare(`
+        SELECT id, run_id, url, issue_type, before_json FROM seo_url_tasks WHERE id = ?
+      `).bind(taskId).first<{ id: number; run_id: number; url: string; issue_type: SeoIssueType; before_json: string | null }>()
+      if (!taskRow) return { found: false as const }
+
+      const existingBefore = taskRow.before_json ? (JSON.parse(taskRow.before_json) as Record<string, unknown>) : {}
+      const gscBaseline = (existingBefore.gscBaseline || {
+        clicks: 0,
+        impressions: 0,
+        ctr: 0,
+        position: 0,
+        prevClicks: 0,
+        prevImpressions: 0,
+        prevCtr: 0,
+        prevPosition: 0,
+      }) as {
+        clicks: number
+        impressions: number
+        ctr: number
+        position: number
+        prevClicks: number
+        prevImpressions: number
+        prevCtr: number
+        prevPosition: number
+      }
+
+      await env.DB.prepare(`
+        UPDATE seo_url_tasks SET status = 'RUNNING', current_step = 'FETCHING_WP', error_message = NULL, updated_at = ?
+        WHERE id = ?
+      `).bind(nowIso(), taskId).run()
+
       const wpAdapter = await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
       const snapshot = await wpAdapter.resolveAndFetchByUrl(taskRow.url)
-      if (!snapshot) return { snapshot: null, topQueries: [] as GscQueryMetric[] }
+      if (!snapshot) {
+        await env.DB.prepare(`
+          UPDATE seo_url_tasks SET status = 'SKIPPED', current_step = 'SKIPPED_UNRESOLVED', error_message = ?, updated_at = ?
+          WHERE id = ?
+        `).bind('Không tìm thấy bài viết/sản phẩm tương ứng trên WordPress', nowIso(), taskId).run()
+        await addTaskLog(env.DB, taskId, 'INFO', 'fetch-wp', 'Bỏ qua URL vì không khớp post/product đang xuất bản')
+        return { found: true as const, skipped: true as const }
+      }
+
       let topQueries: GscQueryMetric[] = []
       try {
         const accessToken = await (deps.getGoogleToken || defaultGetGoogleToken)(env)
@@ -549,105 +573,108 @@ export async function processSingleUrlTask(
       } catch {
         topQueries = []
       }
-      return { snapshot, topQueries }
-    })
 
-    if (!fetchResult.snapshot) {
+      const fullSnapshot = { ...snapshot, gscBaseline }
       await env.DB.prepare(`
-        UPDATE seo_url_tasks SET status = 'SKIPPED', current_step = 'SKIPPED_UNRESOLVED', error_message = ?, updated_at = ?
+        UPDATE seo_url_tasks
+        SET wp_post_id = ?, post_type = ?, has_existing_faq = ?, current_step = 'AI_ANALYZING',
+            top_queries_json = ?, before_json = ?, updated_at = ?
         WHERE id = ?
-      `).bind('Không tìm thấy bài viết/sản phẩm tương ứng trên WordPress', nowIso(), taskId).run()
-      await addTaskLog(env.DB, taskId, 'INFO', 'fetch-wp', 'Bỏ qua URL vì không khớp post/product đang xuất bản')
-      return
-    }
+      `).bind(
+        fullSnapshot.wpPostId,
+        fullSnapshot.postType,
+        fullSnapshot.hasExistingFaq ? 1 : 0,
+        json(topQueries),
+        json(fullSnapshot),
+        nowIso(),
+        taskId,
+      ).run()
+      await addTaskLog(env.DB, taskId, 'INFO', 'fetch-wp', `Đã tải ${fullSnapshot.postType} #${fullSnapshot.wpPostId} từ WordPress`, {
+        wpPostId: fullSnapshot.wpPostId,
+        postType: fullSnapshot.postType,
+        hasFlatsomeShortcodes: fullSnapshot.hasFlatsomeShortcodes,
+        hasExistingFaq: fullSnapshot.hasExistingFaq,
+      })
 
-    const fullSnapshot = { ...fetchResult.snapshot, gscBaseline }
-    await env.DB.prepare(`
-      UPDATE seo_url_tasks
-      SET wp_post_id = ?, post_type = ?, has_existing_faq = ?, current_step = 'AI_ANALYZING',
-          top_queries_json = ?, before_json = ?, updated_at = ?
-      WHERE id = ?
-    `).bind(
-      fullSnapshot.wpPostId,
-      fullSnapshot.postType,
-      fullSnapshot.hasExistingFaq ? 1 : 0,
-      json(fetchResult.topQueries),
-      json(fullSnapshot),
-      nowIso(),
-      taskId,
-    ).run()
-    await addTaskLog(env.DB, taskId, 'INFO', 'fetch-wp', `Đã tải ${fullSnapshot.postType} #${fullSnapshot.wpPostId} từ WordPress`, {
-      wpPostId: fullSnapshot.wpPostId,
-      postType: fullSnapshot.postType,
-      hasFlatsomeShortcodes: fullSnapshot.hasFlatsomeShortcodes,
-      hasExistingFaq: fullSnapshot.hasExistingFaq,
+      return {
+        found: true as const,
+        skipped: false as const,
+        issueType: taskRow.issue_type,
+        gscBaseline,
+        fullSnapshot,
+        topQueries,
+      }
     })
 
-    const aiResult = await step.do(`ai-analyze-${taskId}`, AI_RETRY_OPTIONS, async () => {
-      return (deps.analyzeAi || analyzeUrlWithAi)(env, {
-        snapshot: fullSnapshot,
-        issueType: taskRow.issue_type,
+    if (!fetchResult.found || fetchResult.skipped) return
+
+    const aiStepResult = await step.do(`ai-analyze-${taskId}`, AI_RETRY_OPTIONS, async () => {
+      const aiResult = await (deps.analyzeAi || analyzeUrlWithAi)(env, {
+        snapshot: fetchResult.fullSnapshot,
+        issueType: fetchResult.issueType,
         gscMetrics: {
-          clicks: gscBaseline.clicks,
-          impressions: gscBaseline.impressions,
-          ctr: gscBaseline.ctr,
-          position: gscBaseline.position,
-          prevClicks: gscBaseline.prevClicks,
+          clicks: fetchResult.gscBaseline.clicks,
+          impressions: fetchResult.gscBaseline.impressions,
+          ctr: fetchResult.gscBaseline.ctr,
+          position: fetchResult.gscBaseline.position,
+          prevClicks: fetchResult.gscBaseline.prevClicks,
         },
         topQueries: fetchResult.topQueries,
       })
+
+      const validation = validateSeoProposal({
+        postType: fetchResult.fullSnapshot.postType,
+        hasFlatsome: fetchResult.fullSnapshot.hasFlatsomeShortcodes,
+        hasExistingFaq: fetchResult.fullSnapshot.hasExistingFaq,
+        focusKeyword: fetchResult.fullSnapshot.rankMath.focusKeyword,
+        proposal: aiResult.proposal,
+        minConfidenceScore: config.minConfidenceScore,
+      })
+
+      let nextStatus: SeoTaskStatus
+      let nextStep: string
+      if (config.dryRun) {
+        nextStatus = 'DRY_RUN_READY'
+        nextStep = 'DRY_RUN_DONE'
+      } else if (!validation.passed) {
+        nextStatus = 'NEEDS_REVIEW'
+        nextStep = 'GUARDRAIL_BLOCKED'
+      } else if (validation.effectiveScope === 'META_ONLY' && config.autoApplyMeta) {
+        nextStatus = 'RUNNING'
+        nextStep = 'APPLYING_WP'
+      } else {
+        nextStatus = 'PENDING_APPROVAL'
+        nextStep = 'AWAITING_APPROVAL'
+      }
+
+      await env.DB.prepare(`
+        UPDATE seo_url_tasks
+        SET action_scope = ?, confidence_score = ?, guardrail_issues = ?, proposal_json = ?,
+            token_usage_json = ?, status = ?, current_step = ?, updated_at = ?
+        WHERE id = ?
+      `).bind(
+        validation.effectiveScope,
+        aiResult.proposal.confidence_score,
+        json(validation.issues),
+        json(aiResult.proposal),
+        json(aiResult.tokenUsage),
+        nextStatus,
+        nextStep,
+        nowIso(),
+        taskId,
+      ).run()
+
+      await addTaskLog(env.DB, taskId, validation.passed ? 'INFO' : 'WARN', 'validate-guardrails', `Hoàn tất phân tích AI (${nextStatus})`, {
+        confidenceScore: aiResult.proposal.confidence_score,
+        effectiveScope: validation.effectiveScope,
+        guardrailIssues: validation.issues,
+        totalTokens: aiResult.tokenUsage.totalTokens,
+      })
+
+      return { shouldAutoApply: nextStatus === 'RUNNING' && nextStep === 'APPLYING_WP' }
     })
 
-    const validation = validateSeoProposal({
-      postType: fullSnapshot.postType,
-      hasFlatsome: fullSnapshot.hasFlatsomeShortcodes,
-      hasExistingFaq: fullSnapshot.hasExistingFaq,
-      focusKeyword: fullSnapshot.rankMath.focusKeyword,
-      proposal: aiResult.proposal,
-      minConfidenceScore: config.minConfidenceScore,
-    })
-
-    let nextStatus: SeoTaskStatus
-    let nextStep: string
-    if (config.dryRun) {
-      nextStatus = 'DRY_RUN_READY'
-      nextStep = 'DRY_RUN_DONE'
-    } else if (!validation.passed) {
-      nextStatus = 'NEEDS_REVIEW'
-      nextStep = 'GUARDRAIL_BLOCKED'
-    } else if (validation.effectiveScope === 'META_ONLY' && config.autoApplyMeta) {
-      nextStatus = 'RUNNING'
-      nextStep = 'APPLYING_WP'
-    } else {
-      nextStatus = 'PENDING_APPROVAL'
-      nextStep = 'AWAITING_APPROVAL'
-    }
-
-    await env.DB.prepare(`
-      UPDATE seo_url_tasks
-      SET action_scope = ?, confidence_score = ?, guardrail_issues = ?, proposal_json = ?,
-          token_usage_json = ?, status = ?, current_step = ?, updated_at = ?
-      WHERE id = ?
-    `).bind(
-      validation.effectiveScope,
-      aiResult.proposal.confidence_score,
-      json(validation.issues),
-      json(aiResult.proposal),
-      json(aiResult.tokenUsage),
-      nextStatus,
-      nextStep,
-      nowIso(),
-      taskId,
-    ).run()
-
-    await addTaskLog(env.DB, taskId, validation.passed ? 'INFO' : 'WARN', 'validate-guardrails', `Hoàn tất phân tích AI (${nextStatus})`, {
-      confidenceScore: aiResult.proposal.confidence_score,
-      effectiveScope: validation.effectiveScope,
-      guardrailIssues: validation.issues,
-      totalTokens: aiResult.tokenUsage.totalTokens,
-    })
-
-    if (nextStatus === 'RUNNING' && nextStep === 'APPLYING_WP') {
+    if (aiStepResult.shouldAutoApply) {
       await step.do(`apply-wp-${taskId}`, WP_RETRY_OPTIONS, async () => {
         const wpAdapter = await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
         if (deps.onAutoApply) {
@@ -663,11 +690,13 @@ export async function processSingleUrlTask(
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    await env.DB.prepare(`
-      UPDATE seo_url_tasks SET status = 'FAILED', current_step = 'FAILED', error_message = ?, updated_at = ?
-      WHERE id = ?
-    `).bind(message.slice(0, 500), nowIso(), taskId).run()
-    await addTaskLog(env.DB, taskId, 'ERROR', 'process-url', message.slice(0, 500))
+    await step.do(`mark-failed-${taskId}`, async () => {
+      await env.DB.prepare(`
+        UPDATE seo_url_tasks SET status = 'FAILED', current_step = 'FAILED', error_message = ?, updated_at = ?
+        WHERE id = ?
+      `).bind(message.slice(0, 500), nowIso(), taskId).run()
+      await addTaskLog(env.DB, taskId, 'ERROR', 'process-url', message.slice(0, 500))
+    })
   }
 }
 
@@ -796,20 +825,19 @@ export async function executeSeoOptimizationRun(
       taskIds = synced.taskIds
       periods = { ...periods, currentStart: synced.currentStart, currentEnd: synced.currentEnd }
 
-      // Step 2: Resolve pending draft articles from SeoArticleWorkflow (only when drafts exist)
-      const draftCount = await env.DB.prepare(`
-        SELECT COUNT(*) AS cnt FROM seo_tracked_articles WHERE wp_status != 'publish' AND wp_status != 'trash'
-      `).first<{ cnt: number }>()
-      if (Number(draftCount?.cnt || 0) > 0) {
-        await step.do('resolve-draft-tracked-articles', async () => {
-          try {
-            const wpAdapter = await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
-            return await syncDraftTrackedArticles(env.DB, wpAdapter, 10)
-          } catch {
-            return { checked: 0, promoted: 0 }
-          }
-        })
-      }
+      // Step 2: Resolve pending draft articles from SeoArticleWorkflow (deterministic step)
+      await step.do('resolve-draft-tracked-articles', async () => {
+        try {
+          const draftCount = await env.DB.prepare(`
+            SELECT COUNT(*) AS cnt FROM seo_tracked_articles WHERE wp_status != 'publish' AND wp_status != 'trash'
+          `).first<{ cnt: number }>()
+          if (Number(draftCount?.cnt || 0) === 0) return { checked: 0, promoted: 0 }
+          const wpAdapter = await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
+          return await syncDraftTrackedArticles(env.DB, wpAdapter, 10)
+        } catch {
+          return { checked: 0, promoted: 0 }
+        }
+      })
 
       // Step 3: Evaluate 28-day impacts on eligible history records
       if (ctx.config.siteUrl) {
@@ -839,19 +867,23 @@ export async function executeSeoOptimizationRun(
 
     if (!params.retryTaskId && ctx.config.mode === 'SYNC_AND_OPTIMIZE' && ctx.config.notifyZaloGroupIds.length > 0) {
       await step.do('notify-zalo', async () => {
-        const sender = deps.sendZaloSummary || sendZaloRunSummary
-        const sent = await sender(env, {
-          runId: ctx.runId,
-          dryRun: ctx.config.dryRun,
-          totalUrls: finalized.totalUrls,
-          appliedUrls: finalized.applied,
-          pendingApprovalUrls: finalized.pendingApproval,
-          failedUrls: finalized.failed,
-          totalTokens: finalized.totalTokens,
-          groupIds: ctx.config.notifyZaloGroupIds,
-        })
-        if (sent.sent > 0) {
-          await env.DB.prepare(`UPDATE seo_optimization_runs SET notified_at = ? WHERE id = ?`).bind(nowIso(), ctx.runId).run()
+        try {
+          const sender = deps.sendZaloSummary || sendZaloRunSummary
+          const sent = await sender(env, {
+            runId: ctx.runId,
+            dryRun: ctx.config.dryRun,
+            totalUrls: finalized.totalUrls,
+            appliedUrls: finalized.applied,
+            pendingApprovalUrls: finalized.pendingApproval,
+            failedUrls: finalized.failed,
+            totalTokens: finalized.totalTokens,
+            groupIds: ctx.config.notifyZaloGroupIds,
+          })
+          if (sent.sent > 0) {
+            await env.DB.prepare(`UPDATE seo_optimization_runs SET notified_at = ? WHERE id = ?`).bind(nowIso(), ctx.runId).run()
+          }
+        } catch (notifyErr) {
+          console.warn('Zalo SEO summary notification failed (non-blocking):', notifyErr instanceof Error ? notifyErr.message : String(notifyErr))
         }
       })
     }

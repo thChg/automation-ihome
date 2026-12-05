@@ -135,4 +135,72 @@ describe('McpWordPressSeoAdapter', () => {
     expect(analysis).toMatchObject({ ok: true, score: 92 })
     expect(status).toEqual({ status: 'publish', link: 'https://ihomestore.vn/bai-moi/', title: 'Bài mới' })
   })
+
+  it('unwraps live { success: true, data: ... } MCP envelope, throws on success:false, and honors isError before structuredContent', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/wp-json/wp/v2/')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: '1',
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  success: true,
+                  data: {
+                    posts: [{ id: 888, link: 'https://ihomestore.vn/live-post/', post_type: 'post' }],
+                    post_id: 888,
+                    post_type: 'post',
+                    slug: 'live-post',
+                    status: 'publish',
+                    title: 'Live Post Title',
+                    content: '<p>Full live content</p>[ux_banner]Block[/ux_banner]',
+                    excerpt: 'Live excerpt',
+                    seo: { focus_keyword: 'live kw', seo_title: 'Live SEO', description: 'Live Desc' },
+                  },
+                }),
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    })
+
+    const snap = await adapter.resolveAndFetchByUrl('https://ihomestore.vn/live-post/')
+    expect(snap).not.toBeNull()
+    expect(snap?.wpPostId).toBe(888)
+    expect(snap?.content).toBe('<p>Full live content</p>[ux_banner]Block[/ux_banner]')
+    expect(snap?.hasFlatsomeShortcodes).toBe(true)
+    expect(snap?.rankMath.focusKeyword).toBe('live kw')
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: '2',
+          result: { isError: true, structuredContent: { error: 'boom' }, content: [{ type: 'text', text: 'Permission denied' }] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    await expect(adapter.purgePostCache(888)).rejects.toThrow(/Permission denied|boom/)
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: '3',
+          result: { content: [{ type: 'text', text: JSON.stringify({ success: false, message: 'Post not found' }) }] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    await expect(adapter.purgePostCache(888)).rejects.toThrow(/Post not found/)
+  })
 })

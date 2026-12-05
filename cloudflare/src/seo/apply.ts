@@ -73,12 +73,21 @@ export async function applyTaskToWordPress(
     : baseProposal.action_scope === 'META_AND_FAQ'
   const effectiveProposal: SeoAiProposal = {
     ...baseProposal,
-    new_rank_math_title: overrides.seoTitle !== undefined ? overrides.seoTitle.trim() : baseProposal.new_rank_math_title,
-    new_rank_math_description:
-      overrides.seoDescription !== undefined ? overrides.seoDescription.trim() : baseProposal.new_rank_math_description,
+    new_rank_math_title: (overrides.seoTitle !== undefined ? overrides.seoTitle : baseProposal.new_rank_math_title)
+      .normalize('NFC')
+      .trim(),
+    new_rank_math_description: (
+      overrides.seoDescription !== undefined ? overrides.seoDescription : baseProposal.new_rank_math_description
+    )
+      .normalize('NFC')
+      .trim(),
     action_scope: wantsFaq ? 'META_AND_FAQ' : 'META_ONLY',
     suggested_faq_html:
-      overrides.faqHtml !== undefined ? overrides.faqHtml.trim() || null : baseProposal.suggested_faq_html,
+      overrides.faqHtml !== undefined
+        ? overrides.faqHtml.normalize('NFC').trim() || null
+        : baseProposal.suggested_faq_html
+          ? baseProposal.suggested_faq_html.normalize('NFC').trim()
+          : null,
   }
 
   const isAuto = input.appliedBy === 'AUTO'
