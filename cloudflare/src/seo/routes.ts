@@ -8,7 +8,7 @@ import { calculateNextExecution } from '../schedule'
 import type { CloudflareEnv, JsonRecord } from '../types'
 import { computeGscPeriods } from './gsc'
 import { applyTaskToWordPress, GuardrailViolationError, rollbackHistoryRecord } from './apply'
-import { enrichLiveRunProgress, extractRunProgress } from './progress'
+import { enrichLiveRunProgress, extractRunProgress, markActiveRunStepCancelled } from './progress'
 import {
   createInitialRunProgress,
   DEFAULT_SEO_JOB_CONFIG,
@@ -494,6 +494,100 @@ seoRoutes.get('/runs/:id', async (context) => {
   return context.json({
     ...formattedRun,
     tasks: serializedTasks,
+  })
+})
+
+seoRoutes.post('/runs/:id/cancel', async (context) => {
+  const id = parseId(context.req.param('id'))
+  if (!id) throw new HTTPException(400, { message: 'Invalid run id' })
+
+  const run = await context.env.DB.prepare(`
+    SELECT id, execution_id, workflow_instance_id, status
+    FROM seo_optimization_runs
+    WHERE id = ?
+  `).bind(id).first<{
+    id: number
+    execution_id: number
+    workflow_instance_id: string | null
+    status: string
+  }>()
+  if (!run) throw new HTTPException(404, { message: 'SEO run not found' })
+  if (run.status !== 'RUNNING') {
+    throw new HTTPException(409, { message: `Đợt chạy SEO #${id} đã kết thúc (${run.status}), không thể dừng.` })
+  }
+
+  let terminatedEngine = false
+  if (run.workflow_instance_id && context.env.SEO_OPT_WORKFLOW && typeof context.env.SEO_OPT_WORKFLOW.get === 'function') {
+    try {
+      const instance = await context.env.SEO_OPT_WORKFLOW.get(run.workflow_instance_id)
+      if (typeof instance.terminate === 'function') {
+        await instance.terminate()
+        terminatedEngine = true
+      }
+    } catch {
+      // Best-effort termination; D1 cancellation below guarantees workflow exits cleanly
+    }
+  }
+
+  const ts = nowIso()
+  const cancelReason = 'Đợt chạy đã bị dừng bởi người dùng'
+
+  await context.env.DB.prepare(`
+    UPDATE seo_url_tasks
+    SET status = 'SKIPPED', current_step = 'CANCELLED_BY_USER', error_message = ?, updated_at = ?
+    WHERE run_id = ? AND status IN ('QUEUED', 'RUNNING')
+  `).bind('Đã dừng bởi người dùng', ts, id).run()
+
+  const taskRows = await context.env.DB.prepare(`
+    SELECT status, token_usage_json FROM seo_url_tasks WHERE run_id = ?
+  `).bind(id).all<{ status: string; token_usage_json: string | null }>()
+
+  let processed = 0
+  let applied = 0
+  let pendingApproval = 0
+  let skipped = 0
+  let failed = 0
+  let totalTokens = 0
+  for (const row of taskRows.results) {
+    if (row.status !== 'QUEUED' && row.status !== 'RUNNING') processed += 1
+    if (row.status === 'APPLIED') applied += 1
+    if (row.status === 'PENDING_APPROVAL' || row.status === 'NEEDS_REVIEW' || row.status === 'DRY_RUN_READY') pendingApproval += 1
+    if (row.status === 'SKIPPED') skipped += 1
+    if (row.status === 'FAILED') failed += 1
+    if (row.token_usage_json) {
+      try {
+        const usage = JSON.parse(row.token_usage_json) as { totalTokens?: number }
+        totalTokens += Number(usage.totalTokens || 0)
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  await markActiveRunStepCancelled(context.env.DB, run.execution_id, cancelReason)
+
+  await context.env.DB.batch([
+    context.env.DB.prepare(`
+      UPDATE seo_optimization_runs
+      SET status = 'CANCELLED', total_urls = ?, processed_urls = ?, applied_urls = ?,
+          pending_approval_urls = ?, skipped_urls = ?, failed_urls = ?,
+          total_tokens = ?, finished_at = ?
+      WHERE id = ?
+    `).bind(taskRows.results.length, processed, applied, pendingApproval, skipped, failed, totalTokens, ts, id),
+    context.env.DB.prepare(`
+      UPDATE automation_executions
+      SET status = 'FAILED', completed_at = ?, error_details = ?, updated_at = ?
+      WHERE id = ?
+    `).bind(ts, cancelReason, ts, run.execution_id),
+    context.env.DB.prepare(`
+      UPDATE automation_execution_queue SET status = 'FAILED', updated_at = ? WHERE execution_id = ?
+    `).bind(ts, run.execution_id),
+  ])
+
+  return context.json({
+    runId: id,
+    status: 'CANCELLED',
+    terminatedEngine,
   })
 })
 

@@ -594,4 +594,49 @@ describe('executeSeoOptimizationRun (Phase 1 Dry-Run & SYNC_ONLY)', () => {
     expect(summary.progress.steps.find((s) => s.key === 'SYNC_GSC')?.status).toBe('COMPLETED')
     expect(summary.progress.steps.find((s) => s.key === 'FINALIZE')?.status).toBe('COMPLETED')
   })
+
+  it('fails fast during preflight-wordpress when WordPress is not connected instead of retrying every URL', async () => {
+    const { db, sqlite } = createTestD1()
+    seedJobAndExecution(sqlite, {
+      siteUrl: 'sc-domain:ihomestore.vn',
+      mode: 'SYNC_AND_OPTIMIZE',
+      dryRun: true,
+      autoApplyMeta: false,
+      maxUrlsPerRun: 15,
+    })
+
+    const { step, stepNames } = createFakeStep()
+    const env = { DB: db } as unknown as CloudflareEnv
+
+    await expect(
+      executeSeoOptimizationRun(env, { executionId: 10 }, step as never, {
+        now: () => new Date('2026-12-05T10:00:00Z'),
+        getGoogleToken: async () => 'tok',
+        fetchDailyMetrics: async () => [
+          { date: '2026-12-01', clicks: 100, impressions: 2000, ctr: 0.05, position: 5.5 },
+        ],
+        fetchPageMetrics: async (_tok, _site, start) => {
+          if (start >= '2026-11-01') {
+            return [
+              { url: 'https://ihomestore.vn/a/', clicks: 2, impressions: 600, ctr: 0.003, position: 2.5 },
+              { url: 'https://ihomestore.vn/b/', clicks: 3, impressions: 700, ctr: 0.004, position: 3.0 },
+            ]
+          }
+          return []
+        },
+        createWpAdapter: async () => {
+          throw new Error('WordPress integration is not connected')
+        },
+      }),
+    ).rejects.toThrow('Chưa kết nối WordPress')
+
+    expect(stepNames).toContain('preflight-wordpress')
+    expect(stepNames.some((s) => s.startsWith('fetch-wp-'))).toBe(false)
+
+    const run = sqlite.prepare('SELECT status FROM seo_optimization_runs LIMIT 1').get() as { status: string }
+    expect(run.status).toBe('FAILED')
+    const tasks = sqlite.prepare('SELECT status, current_step FROM seo_url_tasks').all() as Array<{ status: string; current_step: string }>
+    expect(tasks).toHaveLength(2)
+    expect(tasks.every((t) => t.status === 'SKIPPED' && t.current_step === 'SKIPPED_NO_WP')).toBe(true)
+  })
 })

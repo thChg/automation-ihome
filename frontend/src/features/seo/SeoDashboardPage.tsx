@@ -102,6 +102,7 @@ export function SeoDashboardPage() {
   const [selectedTask, setSelectedTask] = useState<SeoUrlTask | null>(null)
   const [selectedHistoryItem, setSelectedHistoryItem] = useState<SeoHistoryItem | null>(null)
   const [rollbackTarget, setRollbackTarget] = useState<SeoHistoryItem | null>(null)
+  const [cancelTargetRun, setCancelTargetRun] = useState<SeoOptimizationRun | null>(null)
   const [logDrawerTask, setLogDrawerTask] = useState<SeoUrlTask | null>(null)
   const [taskLogs, setTaskLogs] = useState<SeoTaskLog[]>([])
   const [loadingLogs, setLoadingLogs] = useState(false)
@@ -259,6 +260,23 @@ export function SeoDashboardPage() {
     window.requestAnimationFrame(() => {
       monitorSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
+  }
+
+  async function confirmCancelRun() {
+    if (!cancelTargetRun) return
+    const targetId = cancelTargetRun.id
+    setBusyAction(`cancel-${targetId}`)
+    try {
+      await seoApi.cancelRun(targetId)
+      prevWatchedRunRef.current = { id: targetId, status: 'CANCELLED' }
+      setCancelTargetRun(null)
+      toast.success(`Đã dừng đợt chạy SEO #${targetId}`)
+      await loadAll(days, targetId)
+    } catch (err) {
+      toast.error(extractApiError(err, `Không thể dừng đợt chạy #${targetId}`))
+    } finally {
+      setBusyAction(null)
+    }
   }
 
   async function toggleDryRun(checked: boolean) {
@@ -518,7 +536,9 @@ export function SeoDashboardPage() {
         <SeoLiveRunBanner
           run={activeBannerRun}
           refreshing={refreshingRun}
+          cancelling={busyAction === `cancel-${activeBannerRun.id}`}
           onRefresh={() => void refreshRunMonitor()}
+          onCancel={() => setCancelTargetRun(activeBannerRun)}
           onJumpToMonitor={jumpToMonitor}
         />
       )}
@@ -615,8 +635,10 @@ export function SeoDashboardPage() {
                   selectedRunId={selectedRunId}
                   runDetail={runDetail}
                   refreshing={refreshingRun}
+                  cancelling={runDetail !== null && busyAction === `cancel-${runDetail.id}`}
                   onSelectRun={(id) => void selectRun(id)}
                   onRefresh={() => void refreshRunMonitor()}
+                  onCancel={(run) => setCancelTargetRun(run)}
                 />
               )}
 
@@ -632,6 +654,12 @@ export function SeoDashboardPage() {
                     icon={<Loader2 className="h-5 w-5 animate-spin text-primary" />}
                     title={`Đợt chạy #${runDetail.id} đang thực thi (${runDetail.currentStepLabel || 'Đang xử lý'})`}
                     description="Danh sách URL cần tối ưu sẽ tự động hiển thị ngay sau khi hoàn tất bước đồng bộ Google Search Console (tự cập nhật mỗi 3 giây)."
+                  />
+                ) : runDetail.status === 'CANCELLED' ? (
+                  <EmptyState
+                    icon={<AlertCircle className="h-5 w-5 text-muted-foreground" />}
+                    title={`Đợt chạy #${runDetail.id} đã được dừng`}
+                    description="Bạn có thể bấm Đồng bộ GSC hoặc Đồng bộ & Chạy bất kỳ lúc nào để bắt đầu đợt mới."
                   />
                 ) : runDetail.status === 'FAILED' ? (
                   <EmptyState
@@ -1078,6 +1106,20 @@ export function SeoDashboardPage() {
       {selectedHistoryItem && (
         <SeoHistoryDiffModal item={selectedHistoryItem} onClose={() => setSelectedHistoryItem(null)} />
       )}
+
+      {/* Cancel Running Workflow Confirmation AlertDialog */}
+      <ConfirmDialog
+        open={Boolean(cancelTargetRun)}
+        onOpenChange={(open) => {
+          if (!open) setCancelTargetRun(null)
+        }}
+        title={`Ngừng đợt chạy SEO #${cancelTargetRun?.id ?? ''}?`}
+        description="Hệ thống sẽ dừng workflow đang chạy và đánh dấu các URL chưa xử lý là bỏ qua. Dữ liệu GSC đã đồng bộ vẫn được giữ nguyên."
+        confirmLabel="Ngừng chạy ngay"
+        variant="destructive"
+        loading={cancelTargetRun !== null && busyAction === `cancel-${cancelTargetRun.id}`}
+        onConfirm={confirmCancelRun}
+      />
 
       {/* Rollback Confirmation AlertDialog */}
       <ConfirmDialog

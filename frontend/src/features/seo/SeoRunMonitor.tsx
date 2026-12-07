@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Ban,
   Calendar,
   CheckCircle2,
   Circle,
@@ -7,6 +8,7 @@ import {
   Loader2,
   MinusCircle,
   RefreshCw,
+  Square,
   XCircle,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -58,6 +60,14 @@ function runStatusBadge(status: SeoOptimizationRun['status']) {
       </Badge>
     )
   }
+  if (status === 'CANCELLED') {
+    return (
+      <Badge variant="outline" className="gap-1">
+        <Ban className="h-3 w-3" />
+        Đã dừng
+      </Badge>
+    )
+  }
   return (
     <Badge variant="destructive" className="gap-1">
       <XCircle className="h-3 w-3" />
@@ -85,14 +95,18 @@ function StepIcon({ status }: { status: SeoRunStepItem['status'] }) {
 export interface SeoLiveRunBannerProps {
   run: SeoOptimizationRun
   refreshing: boolean
+  cancelling: boolean
   onRefresh: () => void
+  onCancel: () => void
   onJumpToMonitor: () => void
 }
 
 export function SeoLiveRunBanner({
   run,
   refreshing,
+  cancelling,
   onRefresh,
+  onCancel,
   onJumpToMonitor,
 }: SeoLiveRunBannerProps) {
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -138,7 +152,11 @@ export function SeoLiveRunBanner({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <Button size="sm" variant="destructive-outline" loading={cancelling} onClick={onCancel}>
+          <Square className="h-3.5 w-3.5 fill-current" />
+          Ngừng chạy
+        </Button>
         <Button size="sm" variant="outline" loading={refreshing} onClick={onRefresh}>
           <RefreshCw className="h-3.5 w-3.5" />
           Làm mới
@@ -156,8 +174,10 @@ export interface SeoRunMonitorProps {
   selectedRunId: number | null
   runDetail: SeoRunDetailResponse | null
   refreshing: boolean
+  cancelling: boolean
   onSelectRun: (runId: number) => void
   onRefresh: () => void
+  onCancel: (run: SeoOptimizationRun) => void
 }
 
 export function SeoRunMonitor({
@@ -165,8 +185,10 @@ export function SeoRunMonitor({
   selectedRunId,
   runDetail,
   refreshing,
+  cancelling,
   onSelectRun,
   onRefresh,
+  onCancel,
 }: SeoRunMonitorProps) {
   const [nowMs, setNowMs] = useState(() => Date.now())
   const isRunning = runDetail?.status === 'RUNNING'
@@ -240,6 +262,17 @@ export function SeoRunMonitor({
             <Badge variant={runDetail.notifiedAt ? 'success' : 'outline'}>
               Zalo: {runDetail.notifiedAt ? 'Đã gửi' : 'Chưa gửi'}
             </Badge>
+            {runDetail.status === 'RUNNING' && (
+              <Button
+                size="sm"
+                variant="destructive-outline"
+                loading={cancelling}
+                onClick={() => onCancel(runDetail)}
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                Ngừng chạy
+              </Button>
+            )}
             <Button size="icon-sm" variant="outline" aria-label="Làm mới trạng thái đợt chạy" loading={refreshing} onClick={onRefresh}>
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>

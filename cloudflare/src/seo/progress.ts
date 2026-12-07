@@ -50,9 +50,49 @@ function isValidProgress(value: unknown): value is SeoRunProgress {
 export function buildFallbackRunProgress(run: RunProgressFallbackInput): SeoRunProgress {
   const isRunning = run.status === 'RUNNING'
   const isFailed = run.status === 'FAILED'
+  const isCancelled = run.status === 'CANCELLED'
   const isSyncOnly = run.mode === 'SYNC_ONLY'
 
   const steps: SeoRunStepItem[] = SEO_RUN_STEP_DEFINITIONS.map((def) => {
+    if (isCancelled) {
+      if (def.key === 'INIT') {
+        return { key: def.key, label: def.label, status: 'COMPLETED', startedAt: run.startedAt, finishedAt: run.startedAt, summary: null }
+      }
+      if (def.key === 'SYNC_GSC') {
+        return {
+          key: def.key,
+          label: def.label,
+          status: run.totalUrls > 0 ? 'COMPLETED' : 'FAILED',
+          startedAt: run.startedAt,
+          finishedAt: run.finishedAt,
+          summary: run.totalUrls > 0 ? `Đã chọn ${run.totalUrls} URL` : (run.errorDetails || 'Đã dừng bởi người dùng'),
+        }
+      }
+      if (def.key === 'AUX_SYNC') {
+        return {
+          key: def.key,
+          label: def.label,
+          status: run.totalUrls > 0 ? 'COMPLETED' : 'SKIPPED',
+          startedAt: null,
+          finishedAt: run.finishedAt,
+          summary: null,
+        }
+      }
+      if (def.key === 'PROCESS_URLS') {
+        return {
+          key: def.key,
+          label: def.label,
+          status: run.totalUrls > 0 ? 'FAILED' : 'SKIPPED',
+          startedAt: run.startedAt,
+          finishedAt: run.finishedAt,
+          summary: run.totalUrls > 0
+            ? `Đã dừng bởi người dùng (${run.processedUrls}/${run.totalUrls} URL)`
+            : 'Đã dừng bởi người dùng',
+        }
+      }
+      return { key: def.key, label: def.label, status: 'SKIPPED', startedAt: null, finishedAt: run.finishedAt, summary: 'Bỏ qua do đã dừng' }
+    }
+
     if (isRunning) {
       if (def.key === 'INIT') {
         return { key: def.key, label: def.label, status: 'COMPLETED', startedAt: run.startedAt, finishedAt: run.startedAt, summary: 'Đợt chạy đã khởi động' }
@@ -275,5 +315,34 @@ export async function markActiveRunStepFailed(
         summary: errorMessage.slice(0, 300),
       },
     },
+  })
+}
+
+export async function markActiveRunStepCancelled(
+  db: D1Database,
+  executionId: number,
+  reason: string,
+): Promise<void> {
+  const row = await db.prepare('SELECT output_summary FROM automation_executions WHERE id = ?')
+    .bind(executionId)
+    .first<{ output_summary: string | null }>()
+  const existing = parseOutputSummaryObject(row?.output_summary)
+  const ts = nowIso()
+  const base: SeoRunProgress = isValidProgress(existing.progress)
+    ? existing.progress
+    : createInitialRunProgress(ts)
+
+  const targetKey = base.steps.find((s) => s.status === 'RUNNING')?.key ?? base.currentStep
+  const updates: Partial<Record<SeoRunStepKey, { status: SeoRunStepStatus; summary?: string | null }>> = {}
+  for (const step of base.steps) {
+    if (step.key === targetKey) {
+      updates[step.key] = { status: 'FAILED', summary: reason.slice(0, 300) }
+    } else if (step.status === 'PENDING') {
+      updates[step.key] = { status: 'SKIPPED', summary: 'Bỏ qua do người dùng đã dừng đợt chạy' }
+    }
+  }
+  await updateRunStepProgress(db, executionId, {
+    currentStep: targetKey,
+    updates,
   })
 }

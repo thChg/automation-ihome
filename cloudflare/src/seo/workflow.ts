@@ -790,12 +790,19 @@ export async function processSingleUrlTask(
   }
 }
 
+async function isRunCancelled(db: D1Database, runId: number): Promise<boolean> {
+  const row = await db.prepare('SELECT status FROM seo_optimization_runs WHERE id = ?')
+    .bind(runId)
+    .first<{ status: string }>()
+  return row?.status === 'CANCELLED'
+}
+
 async function refreshRunCountersAndFinalize(
   env: CloudflareEnv,
   executionId: number,
   runId: number,
 ): Promise<{
-  status: 'COMPLETED' | 'PARTIAL_FAILED'
+  status: 'COMPLETED' | 'PARTIAL_FAILED' | 'CANCELLED'
   totalUrls: number
   processed: number
   applied: number
@@ -804,6 +811,21 @@ async function refreshRunCountersAndFinalize(
   failed: number
   totalTokens: number
 }> {
+  const currentRunStatus = await env.DB.prepare('SELECT status FROM seo_optimization_runs WHERE id = ?')
+    .bind(runId)
+    .first<{ status: string }>()
+  if (currentRunStatus?.status === 'CANCELLED') {
+    return {
+      status: 'CANCELLED',
+      totalUrls: 0,
+      processed: 0,
+      applied: 0,
+      pendingApproval: 0,
+      skipped: 0,
+      failed: 0,
+      totalTokens: 0,
+    }
+  }
   const rows = await env.DB.prepare(`
     SELECT status, token_usage_json FROM seo_url_tasks WHERE run_id = ?
   `).bind(runId).all<{ status: string; token_usage_json: string | null }>()
@@ -1046,12 +1068,42 @@ export async function executeSeoOptimizationRun(
       })
     }
 
+    if (taskIds.length > 0) {
+      if (await isRunCancelled(env.DB, ctx.runId)) return
+
+      const wpPreflight = await step.do('preflight-wordpress', async () => {
+        try {
+          await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
+          return { ok: true as const }
+        } catch (err) {
+          const rawMsg = err instanceof Error ? err.message : String(err)
+          const friendly = rawMsg.includes('WordPress integration is not connected')
+            ? 'Chưa kết nối WordPress. Vui lòng vào Cấu hình → WordPress để kết nối trước khi chạy phân tích & tối ưu.'
+            : rawMsg
+          const ts = nowIso()
+          await env.DB.prepare(`
+            UPDATE seo_url_tasks
+            SET status = 'SKIPPED', current_step = 'SKIPPED_NO_WP', error_message = ?, updated_at = ?
+            WHERE run_id = ? AND status IN ('QUEUED', 'RUNNING')
+          `).bind(friendly.slice(0, 500), ts, ctx.runId).run()
+          return { ok: false as const, error: friendly }
+        }
+      })
+      if (!wpPreflight.ok) {
+        throw new Error(wpPreflight.error)
+      }
+    }
+
     for (const taskId of taskIds) {
+      if (await isRunCancelled(env.DB, ctx.runId)) return
       await processSingleUrlTask(env, step, taskId, ctx.config, periods, deps)
+      if (await isRunCancelled(env.DB, ctx.runId)) return
       await step.sleep(`pace-${taskId}`, '3 seconds')
     }
 
+    if (await isRunCancelled(env.DB, ctx.runId)) return
     const finalized = await step.do('finalize-run', () => refreshRunCountersAndFinalize(env, ctx.executionId, ctx.runId))
+    if (finalized.status === 'CANCELLED') return
 
     if (!params.retryTaskId && ctx.config.mode === 'SYNC_AND_OPTIMIZE' && ctx.config.notifyZaloGroupIds.length > 0) {
       await step.do('notify-zalo', async () => {
@@ -1085,8 +1137,10 @@ export async function executeSeoOptimizationRun(
       })
     }
   } catch (error) {
+    if (await isRunCancelled(env.DB, ctx.runId)) return
     const message = error instanceof Error ? error.message : String(error)
     await step.do('mark-run-failed', async () => {
+      if (await isRunCancelled(env.DB, ctx.runId)) return
       const ts = nowIso()
       await markActiveRunStepFailed(env.DB, ctx.executionId, message)
       await env.DB.batch([

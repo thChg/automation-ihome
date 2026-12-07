@@ -336,4 +336,59 @@ describe('SEO routes (Phase 1)', () => {
     const failedDetail = (await failedDetailRes.json()) as { errorDetails: string | null }
     expect(failedDetail.errorDetails).toBe('Google token expired')
   })
+
+  it('POST /runs/:id/cancel terminates workflow, marks run CANCELLED, skips pending tasks, and unblocks new runs', async () => {
+    const { db, sqlite } = createTestD1()
+    const terminate = vi.fn(async () => {})
+    const wfCreate = vi.fn(async () => ({ id: 'wf-cancel' }))
+    const { app, env } = buildTestApp(db, wfCreate)
+    env.SEO_OPT_WORKFLOW.get = vi.fn(async () => ({
+      status: async () => ({ status: 'running' }),
+      terminate,
+    }))
+
+    const createRes = await app.fetch(
+      new Request('http://localhost/api/automation/seo/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'SYNC_AND_OPTIMIZE' }),
+      }),
+      env,
+    )
+    const created = (await createRes.json()) as { runId: number }
+    const ts = new Date().toISOString()
+    sqlite.prepare(`INSERT INTO seo_url_tasks (id, run_id, url, issue_type, status, current_step, created_at, updated_at) VALUES (51, ?, 'https://ihomestore.vn/p1/', 'LOW_CTR', 'RUNNING', 'FETCHING_WP', ?, ?)`).run(created.runId, ts, ts)
+    sqlite.prepare(`INSERT INTO seo_url_tasks (id, run_id, url, issue_type, status, current_step, created_at, updated_at) VALUES (52, ?, 'https://ihomestore.vn/p2/', 'LOW_CTR', 'QUEUED', 'QUEUED', ?, ?)`).run(created.runId, ts, ts)
+
+    const cancelRes = await app.fetch(
+      new Request(`http://localhost/api/automation/seo/runs/${created.runId}/cancel`, { method: 'POST' }),
+      env,
+    )
+    expect(cancelRes.status).toBe(200)
+    const cancelBody = (await cancelRes.json()) as { status: string; terminatedEngine: boolean }
+    expect(cancelBody.status).toBe('CANCELLED')
+    expect(cancelBody.terminatedEngine).toBe(true)
+    expect(terminate).toHaveBeenCalledTimes(1)
+
+    const tasks = sqlite.prepare('SELECT status, current_step FROM seo_url_tasks WHERE run_id = ?').all(created.runId) as Array<{ status: string; current_step: string }>
+    expect(tasks.every((t) => t.status === 'SKIPPED' && t.current_step === 'CANCELLED_BY_USER')).toBe(true)
+
+    // Second cancel returns 409
+    const secondCancel = await app.fetch(
+      new Request(`http://localhost/api/automation/seo/runs/${created.runId}/cancel`, { method: 'POST' }),
+      env,
+    )
+    expect(secondCancel.status).toBe(409)
+
+    // Starting a new run now succeeds (not blocked by 409)
+    const nextRun = await app.fetch(
+      new Request('http://localhost/api/automation/seo/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'SYNC_ONLY' }),
+      }),
+      env,
+    )
+    expect(nextRun.status).toBe(202)
+  })
 })

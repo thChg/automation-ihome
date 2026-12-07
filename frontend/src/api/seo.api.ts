@@ -78,7 +78,7 @@ export interface SeoOptimizationRun {
   siteUrl: string
   mode: SeoRunMode
   dryRun: number
-  status: 'RUNNING' | 'COMPLETED' | 'PARTIAL_FAILED' | 'FAILED'
+  status: 'RUNNING' | 'COMPLETED' | 'PARTIAL_FAILED' | 'FAILED' | 'CANCELLED'
   totalUrls: number
   processedUrls: number
   appliedUrls: number
@@ -261,6 +261,8 @@ export const seoApi = {
   getOverview: (days = 28) => apiClient.get<SeoOverviewResponse>(`/automation/seo/overview?days=${days}`),
   listRuns: () => apiClient.get<SeoOptimizationRun[]>('/automation/seo/runs'),
   getRun: (id: number) => apiClient.get<SeoRunDetailResponse>(`/automation/seo/runs/${id}`),
+  cancelRun: (id: number) =>
+    apiClient.post<{ runId: number; status: 'CANCELLED'; terminatedEngine: boolean }>(`/automation/seo/runs/${id}/cancel`),
   getTaskLogs: (taskId: number) => apiClient.get<SeoTaskLog[]>(`/automation/seo/tasks/${taskId}/logs`),
   approveTask: (
     taskId: number,
