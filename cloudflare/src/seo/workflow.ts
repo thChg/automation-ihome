@@ -5,6 +5,7 @@ import type { CloudflareEnv } from '../types'
 import { analyzeUrlWithAi, type AnalyzeUrlInput, type AnalyzeUrlOutput } from './ai'
 import { applyTaskToWordPress, sendZaloRunSummary } from './apply'
 import {
+  addIsoDays,
   classifyAndRankCandidates,
   classifyUrlIssue,
   computeGscPeriods,
@@ -391,7 +392,8 @@ async function syncGscAndCreateTasks(
   const fetchDaily = deps.fetchDailyMetrics || fetchGscDailySiteMetrics
   const fetchPages = deps.fetchPageMetrics || fetchGscPageMetrics
 
-  let dailyMetrics: GscDailyMetric[] = await fetchDaily(accessToken, config.siteUrl, periods.prevStart, periods.currentEnd)
+  const dailyStart = addIsoDays(periods.currentEnd, -111)
+  let dailyMetrics: GscDailyMetric[] = await fetchDaily(accessToken, config.siteUrl, dailyStart, periods.currentEnd)
   const latestDailyDate = dailyMetrics.reduce<string | null>(
     (max, item) => (!max || item.date > max ? item.date : max),
     null,
@@ -399,7 +401,8 @@ async function syncGscAndCreateTasks(
   if (latestDailyDate && latestDailyDate < periods.currentStart) {
     periods = computeGscPeriodsFromEndDate(latestDailyDate)
     anchoredToLatestData = true
-    const backfilled = await fetchDaily(accessToken, config.siteUrl, periods.prevStart, periods.currentEnd)
+    const anchoredDailyStart = addIsoDays(periods.currentEnd, -111)
+    const backfilled = await fetchDaily(accessToken, config.siteUrl, anchoredDailyStart, periods.currentEnd)
     if (backfilled.length > 0) {
       dailyMetrics = backfilled
     }
@@ -988,7 +991,7 @@ export async function executeSeoOptimizationRun(
         currentStep: 'SYNC_GSC',
         updates: {
           INIT: { status: 'COMPLETED', summary: `Đã khởi động Workflow (${ctx.config.mode === 'SYNC_ONLY' ? 'Chỉ đồng bộ GSC' : ctx.config.dryRun ? 'Dry-Run' : 'Live'})` },
-          SYNC_GSC: { status: 'RUNNING', summary: 'Đang gọi Google Search Console API để tải dữ liệu 56 ngày & danh sách URL…' },
+          SYNC_GSC: { status: 'RUNNING', summary: 'Đang gọi Google Search Console API để tải dữ liệu 112 ngày & danh sách URL…' },
         },
       })
     }

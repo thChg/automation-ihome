@@ -530,6 +530,18 @@ api.post('/api/automation/integrations/google/gsc-property', async (context) => 
     WHERE integration_type = 'GOOGLE' RETURNING *
   `).bind(json({ ...currentConfig, gscSiteUrl: siteUrl }), nowIso()).first<Record<string, unknown>>()
   if (!updated) throw new HTTPException(404, { message: 'Google integration is not configured' })
+
+  const seoJobs = await context.env.DB.prepare(`
+    SELECT id, job_config FROM automation_jobs WHERE job_type = 'SEO_GSC_OPTIMIZATION'
+  `).all<{ id: number; job_config: string }>()
+  const ts = nowIso()
+  for (const job of seoJobs.results) {
+    const jobCfg = parseDbJson<JsonRecord>(job.job_config)
+    await context.env.DB.prepare(`
+      UPDATE automation_jobs SET job_config = ?, updated_at = ? WHERE id = ?
+    `).bind(json({ ...jobCfg, siteUrl }), ts, job.id).run()
+  }
+
   return context.json(integrationPublic(updated))
 })
 

@@ -50,6 +50,11 @@ function addUtcDays(date: Date, days: number): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + days))
 }
 
+export function addIsoDays(isoDate: string, days: number): string {
+  const date = new Date(`${isoDate}T00:00:00.000Z`)
+  return formatUtcDate(addUtcDays(date, days))
+}
+
 export function computeGscPeriodsFromEndDate(endDateIso: string): {
   currentStart: string
   currentEnd: string
