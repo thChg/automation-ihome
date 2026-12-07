@@ -123,6 +123,7 @@ function unwrapMcpResult(rpc: { error?: { message?: string }; result?: { isError
 export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
   private readonly origin: string
   private readonly authorization: string
+  private sessionId: string | null = null
 
   constructor(credentials: WordPressCredentials) {
     const parsed = new URL(credentials.siteUrl)
@@ -130,7 +131,8 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
     this.authorization = `Basic ${btoa(`${credentials.username}:${credentials.applicationPassword}`)}`
   }
 
-  private async callMcpAbility(abilityName: string, parameters: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async ensureMcpSession(force = false): Promise<string | null> {
+    if (this.sessionId && !force) return this.sessionId
     const response = await fetch(`${this.origin}/wp-json/mcp/mcp-adapter-default-server`, {
       method: 'POST',
       headers: {
@@ -138,6 +140,48 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
       },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: `initialize-${Date.now()}`,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: {
+            name: 'ihome-automation',
+            version: '1.0.0',
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(25_000),
+    })
+
+    const sessionFromHeader = response.headers.get('mcp-session-id')
+    await parseJsonOrRateLimit<Record<string, unknown>>(response, 'MCP initialize')
+    if (sessionFromHeader) {
+      this.sessionId = sessionFromHeader
+    }
+    return this.sessionId
+  }
+
+  private async callMcpAbility(
+    abilityName: string,
+    parameters: Record<string, unknown>,
+    retriedSession = false,
+  ): Promise<Record<string, unknown>> {
+    const sessionId = await this.ensureMcpSession(retriedSession)
+    const headers: Record<string, string> = {
+      authorization: this.authorization,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    }
+    if (sessionId) {
+      headers['Mcp-Session-Id'] = sessionId
+    }
+
+    const response = await fetch(`${this.origin}/wp-json/mcp/mcp-adapter-default-server`, {
+      method: 'POST',
+      headers,
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: `${abilityName}-${Date.now()}`,
@@ -152,6 +196,20 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
       }),
       signal: AbortSignal.timeout(25_000),
     })
+
+    const nextSessionId = response.headers.get('mcp-session-id')
+    if (nextSessionId) {
+      this.sessionId = nextSessionId
+    }
+
+    if (!retriedSession && (response.status === 400 || response.status === 404)) {
+      const clonedText = await response.clone().text().catch(() => '')
+      if (/mcp-session-id|session/i.test(clonedText)) {
+        this.sessionId = null
+        return this.callMcpAbility(abilityName, parameters, true)
+      }
+    }
+
     const rpc = await parseJsonOrRateLimit<{
       error?: { message?: string }
       result?: { isError?: boolean; content?: Array<{ text?: string }>; structuredContent?: unknown }

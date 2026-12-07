@@ -5,6 +5,23 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+function mcpInitResponse(sessionId = 'sess-123'): Response {
+  return new Response(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'init',
+      result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'wp-mcp', version: '1.0' } },
+    }),
+    {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        'Mcp-Session-Id': sessionId,
+      },
+    },
+  )
+}
+
 function mcpJsonResponse(payload: unknown): Response {
   return new Response(
     JSON.stringify({
@@ -18,16 +35,60 @@ function mcpJsonResponse(payload: unknown): Response {
   )
 }
 
-describe('McpWordPressSeoAdapter', () => {
-  const adapter = new McpWordPressSeoAdapter({
+function createAdapter() {
+  return new McpWordPressSeoAdapter({
     siteUrl: 'https://ihomestore.vn',
     username: 'bot',
     applicationPassword: 'secret',
   })
+}
+
+describe('McpWordPressSeoAdapter', () => {
+  it('performs MCP initialize handshake, caches Mcp-Session-Id, and recovers on expired session 400', async () => {
+    const adapter = createAdapter()
+    const seenHeaders: Array<{ method: string; sessionId: string | null }> = []
+    let toolCalls = 0
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body || '{}')) as { method?: string }
+      const headers = new Headers(init?.headers)
+      const sessionId = headers.get('Mcp-Session-Id')
+      seenHeaders.push({ method: String(body.method), sessionId })
+
+      if (body.method === 'initialize') {
+        return mcpInitResponse(toolCalls === 0 ? 'sess-initial' : 'sess-refreshed')
+      }
+
+      toolCalls += 1
+      if (toolCalls === 2) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: '2',
+            error: { code: -32600, message: 'Invalid Request: Missing Mcp-Session-Id header' },
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return mcpJsonResponse({ ok: true })
+    })
+
+    await adapter.purgePostCache(10)
+    await adapter.purgePostCache(11)
+
+    expect(seenHeaders).toEqual([
+      { method: 'initialize', sessionId: null },
+      { method: 'tools/call', sessionId: 'sess-initial' },
+      { method: 'tools/call', sessionId: 'sess-initial' },
+      { method: 'initialize', sessionId: null },
+      { method: 'tools/call', sessionId: 'sess-refreshed' },
+    ])
+  })
 
   it('resolves product URL sequentially (posts then product), fetches MCP content, and sets Flatsome/FAQ flags', async () => {
+    const adapter = createAdapter()
     const callOrder: string[] = []
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
       callOrder.push(url)
       if (url.includes('/wp-json/wp/v2/posts?slug=')) {
@@ -40,6 +101,8 @@ describe('McpWordPressSeoAdapter', () => {
         )
       }
       if (url.includes('/wp-json/mcp/mcp-adapter-default-server')) {
+        const body = JSON.parse(String(init?.body || '{}')) as { method?: string }
+        if (body.method === 'initialize') return mcpInitResponse()
         return mcpJsonResponse({
           post_id: 456,
           post_type: 'product',
@@ -71,7 +134,8 @@ describe('McpWordPressSeoAdapter', () => {
   })
 
   it('returns null when slug is not found or canonical link path differs', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const adapter = createAdapter()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
       if (url.includes('/wp-json/wp/v2/posts?slug=')) {
         return new Response(
@@ -82,6 +146,8 @@ describe('McpWordPressSeoAdapter', () => {
       if (url.includes('/wp-json/wp/v2/product?slug=')) {
         return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
       }
+      const body = JSON.parse(String(init?.body || '{}')) as { method?: string }
+      if (body.method === 'initialize') return mcpInitResponse()
       return mcpJsonResponse({ posts: [] })
     })
 
@@ -90,31 +156,43 @@ describe('McpWordPressSeoAdapter', () => {
   })
 
   it('throws retryable WordPressRateLimitError on HTTP 503, 429, or text/plain WAF response', async () => {
+    const adapter1 = createAdapter()
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response('Service Unavailable', { status: 503, headers: { 'content-type': 'text/plain' } }),
     )
-    await expect(adapter.purgePostCache(10)).rejects.toBeInstanceOf(WordPressRateLimitError)
+    await expect(adapter1.purgePostCache(10)).rejects.toBeInstanceOf(WordPressRateLimitError)
 
+    const adapter2 = createAdapter()
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response('<html>WAF challenge</html>', { status: 200, headers: { 'content-type': 'text/plain' } }),
     )
-    await expect(adapter.updateSeoMeta(10, { seoTitle: 'abc' })).rejects.toMatchObject({
+    await expect(adapter2.updateSeoMeta(10, { seoTitle: 'abc' })).rejects.toMatchObject({
       name: 'WordPressRateLimitError',
       retryable: true,
     })
   })
 
   it('invokes correct MCP abilities for updateSeoMeta, updatePostContent, purgePostCache, analyzePostSeo, and REST for resolvePostStatusById', async () => {
-    const calls: Array<{ url: string; body?: unknown }> = []
+    const adapter = createAdapter()
+    const abilityCalls: Array<{ ability: string; parameters: unknown }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
-      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
-      calls.push({ url, body: parsedBody })
       if (url.includes('/wp-json/wp/v2/posts/99')) {
         return new Response(
           JSON.stringify({ status: 'publish', link: 'https://ihomestore.vn/bai-moi/', title: { rendered: 'Bài mới' } }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
+      }
+      const parsedBody = JSON.parse(String(init?.body || '{}')) as {
+        method?: string
+        params?: { arguments?: { ability_name: string; parameters: unknown } }
+      }
+      if (parsedBody.method === 'initialize') return mcpInitResponse()
+      if (parsedBody.params?.arguments) {
+        abilityCalls.push({
+          ability: parsedBody.params.arguments.ability_name,
+          parameters: parsedBody.params.arguments.parameters,
+        })
       }
       return mcpJsonResponse({ ok: true, score: 92 })
     })
@@ -125,23 +203,26 @@ describe('McpWordPressSeoAdapter', () => {
     const analysis = await adapter.analyzePostSeo(99)
     const status = await adapter.resolvePostStatusById(99)
 
-    expect((calls[0].body as { params: { arguments: { ability_name: string } } }).params.arguments.ability_name).toBe('ihome/update-post-seo')
-    expect((calls[1].body as { params: { arguments: { ability_name: string } } }).params.arguments.ability_name).toBe('ihome/update-post-content')
-    expect((calls[2].body as { params: { arguments: { ability_name: string; parameters: { scope: string; post_id: number } } } }).params.arguments).toEqual({
-      ability_name: 'ihome/purge-cache',
-      parameters: { scope: 'post', post_id: 99 },
-    })
-    expect((calls[3].body as { params: { arguments: { ability_name: string } } }).params.arguments.ability_name).toBe('rank-math/analyze-post-content')
+    expect(abilityCalls.map((c) => c.ability)).toEqual([
+      'ihome/update-post-seo',
+      'ihome/update-post-content',
+      'ihome/purge-cache',
+      'rank-math/analyze-post-content',
+    ])
+    expect(abilityCalls[2].parameters).toEqual({ scope: 'post', post_id: 99 })
     expect(analysis).toMatchObject({ ok: true, score: 92 })
     expect(status).toEqual({ status: 'publish', link: 'https://ihomestore.vn/bai-moi/', title: 'Bài mới' })
   })
 
   it('unwraps live { success: true, data: ... } MCP envelope, throws on success:false, and honors isError before structuredContent', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const adapter = createAdapter()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
       if (url.includes('/wp-json/wp/v2/')) {
         return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
       }
+      const body = JSON.parse(String(init?.body || '{}')) as { method?: string }
+      if (body.method === 'initialize') return mcpInitResponse()
       return new Response(
         JSON.stringify({
           jsonrpc: '2.0',
