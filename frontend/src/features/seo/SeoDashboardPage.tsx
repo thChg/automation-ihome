@@ -535,9 +535,7 @@ export function SeoDashboardPage() {
       {activeBannerRun && (
         <SeoLiveRunBanner
           run={activeBannerRun}
-          refreshing={refreshingRun}
           cancelling={busyAction === `cancel-${activeBannerRun.id}`}
-          onRefresh={() => void refreshRunMonitor()}
           onCancel={() => setCancelTargetRun(activeBannerRun)}
           onJumpToMonitor={jumpToMonitor}
         />

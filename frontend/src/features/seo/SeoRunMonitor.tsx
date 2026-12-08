@@ -78,34 +78,30 @@ function runStatusBadge(status: SeoOptimizationRun['status']) {
 
 function StepIcon({ status }: { status: SeoRunStepItem['status'] }) {
   if (status === 'RUNNING') {
-    return <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
+    return <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
   }
   if (status === 'COMPLETED') {
-    return <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+    return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
   }
   if (status === 'FAILED') {
-    return <XCircle className="h-4 w-4 shrink-0 text-destructive" />
+    return <XCircle className="h-3.5 w-3.5 shrink-0 text-destructive" />
   }
   if (status === 'SKIPPED') {
-    return <MinusCircle className="h-4 w-4 shrink-0 text-muted-foreground" />
+    return <MinusCircle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
   }
-  return <Circle className="h-4 w-4 shrink-0 text-muted-foreground/50" />
+  return <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/45" />
 }
 
 export interface SeoLiveRunBannerProps {
   run: SeoOptimizationRun
-  refreshing: boolean
   cancelling: boolean
-  onRefresh: () => void
   onCancel: () => void
   onJumpToMonitor: () => void
 }
 
 export function SeoLiveRunBanner({
   run,
-  refreshing,
   cancelling,
-  onRefresh,
   onCancel,
   onJumpToMonitor,
 }: SeoLiveRunBannerProps) {
@@ -119,30 +115,26 @@ export function SeoLiveRunBanner({
   const steps = run.steps ?? []
   const activeIdx = steps.findIndex((s) => s.status === 'RUNNING')
   const activeStep = activeIdx >= 0 ? steps[activeIdx] : steps.find((s) => s.key === run.currentStep)
-  const stepPosition = activeIdx >= 0 ? `${activeIdx + 1}/${steps.length}` : null
+  const stepText = activeIdx >= 0
+    ? `Bước ${activeIdx + 1}/${steps.length}: ${activeStep?.label ?? run.currentStepLabel ?? 'Đang xử lý'}`
+    : (run.currentStepLabel || 'Đang xử lý')
 
   return (
     <div
       role="status"
       aria-live="polite"
-      className="flex flex-col gap-3 rounded-xl border border-primary/40 bg-primary/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+      className="flex flex-col gap-3 rounded-xl border border-primary/35 bg-primary/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
     >
-      <div className="flex min-w-0 items-start gap-3">
-        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
           <Loader2 className="h-4 w-4 animate-spin" />
         </span>
-        <div className="min-w-0 space-y-0.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold text-foreground">
-              Workflow Run #{run.id} đang chạy
-            </p>
-            {stepPosition && (
-              <Badge variant="default" className="text-[11px]">
-                Bước {stepPosition}: {activeStep?.label ?? run.currentStepLabel ?? 'Đang xử lý'}
-              </Badge>
-            )}
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-sm font-semibold text-foreground">Run #{run.id} đang chạy</span>
+            <span className="text-xs font-medium text-primary">{stepText}</span>
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
-              <Clock className="h-3 w-3" />
+              · <Clock className="h-3 w-3" />
               {formatDuration(run.startedAt, null, nowMs)}
             </span>
           </div>
@@ -152,17 +144,13 @@ export function SeoLiveRunBanner({
         </div>
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
+        <Button size="sm" variant="outline" onClick={onJumpToMonitor}>
+          Xem chi tiết
+        </Button>
         <Button size="sm" variant="destructive-outline" loading={cancelling} onClick={onCancel}>
           <Square className="h-3.5 w-3.5 fill-current" />
           Ngừng chạy
-        </Button>
-        <Button size="sm" variant="outline" loading={refreshing} onClick={onRefresh}>
-          <RefreshCw className="h-3.5 w-3.5" />
-          Làm mới
-        </Button>
-        <Button size="sm" onClick={onJumpToMonitor}>
-          Xem tiến độ
         </Button>
       </div>
     </div>
@@ -209,11 +197,11 @@ export function SeoRunMonitor({
   const steps = runDetail?.steps ?? []
 
   return (
-    <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-4">
-      {/* Row 1: Run selector, live status, and quick refresh */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="w-full min-w-[260px] sm:w-80">
+    <div className="rounded-xl border border-border bg-muted/20">
+      {/* Row 1: Clean toolbar — Selector + Status on left, Actions only on right */}
+      <div className="flex flex-col gap-3 border-b border-border/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <div className="w-full sm:w-72">
             <Select
               value={selectedRunId ? String(selectedRunId) : undefined}
               onValueChange={(val) => onSelectRun(Number(val))}
@@ -231,37 +219,10 @@ export function SeoRunMonitor({
             </Select>
           </div>
           {runDetail && runStatusBadge(runDetail.status)}
-          {runDetail && (
-            <Badge variant={runDetail.dryRun ? 'warning' : 'outline'}>
-              {runDetail.mode === 'SYNC_ONLY' ? 'Chỉ đồng bộ GSC' : runDetail.dryRun ? 'Dry-Run' : 'Live'}
-            </Badge>
-          )}
         </div>
 
         {runDetail && (
-          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground tabular-nums">
-            <span className="inline-flex items-center gap-1" title={`Bắt đầu: ${formatDateVi(runDetail.startedAt, true)}`}>
-              <Clock className="h-3.5 w-3.5" />
-              {formatDateVi(runDetail.startedAt, true)} · {formatDuration(runDetail.startedAt, runDetail.finishedAt, nowMs)}
-            </span>
-            <div className="flex items-center gap-2">
-              <div className="h-2 w-24 overflow-hidden rounded-full bg-border">
-                <div
-                  className={cn(
-                    'h-full transition-all',
-                    runDetail.status === 'FAILED' ? 'bg-destructive' : 'bg-primary',
-                  )}
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
-              <span className="font-medium text-foreground">
-                {runDetail.processedUrls}/{runDetail.totalUrls} URL
-              </span>
-            </div>
-            <span>{formatNumber(runDetail.totalTokens)} tokens</span>
-            <Badge variant={runDetail.notifiedAt ? 'success' : 'outline'}>
-              Zalo: {runDetail.notifiedAt ? 'Đã gửi' : 'Chưa gửi'}
-            </Badge>
+          <div className="flex shrink-0 items-center gap-2">
             {runDetail.status === 'RUNNING' && (
               <Button
                 size="sm"
@@ -273,78 +234,130 @@ export function SeoRunMonitor({
                 Ngừng chạy
               </Button>
             )}
-            <Button size="icon-sm" variant="outline" aria-label="Làm mới trạng thái đợt chạy" loading={refreshing} onClick={onRefresh}>
+            <Button
+              size="sm"
+              variant="outline"
+              loading={refreshing}
+              onClick={onRefresh}
+            >
               <RefreshCw className="h-3.5 w-3.5" />
+              Làm mới
             </Button>
           </div>
         )}
       </div>
 
-      {/* Optional GSC period pill */}
-      {runDetail?.gscPeriod && (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 font-mono text-[11px] text-foreground">
-            <Calendar className="h-3 w-3 text-primary" />
-            Kỳ GSC: {runDetail.gscPeriod.currentStart} → {runDetail.gscPeriod.currentEnd}
-          </span>
-          {runDetail.gscPeriod.anchoredToLatestData && (
-            <Badge variant="outline" className="text-[11px]">
-              Tự căn theo mốc dữ liệu GSC mới nhất
-            </Badge>
-          )}
-          {runDetail.workflowEngineStatus && (
-            <span className="font-mono text-[11px] text-muted-foreground">
-              Engine: {runDetail.workflowEngineStatus}
+      {/* Row 2: Structured metadata bar + aligned URL progress */}
+      {runDetail && (
+        <div className="flex flex-col gap-2.5 border-b border-border/70 bg-card/50 px-4 py-2.5 text-xs text-muted-foreground lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 tabular-nums">
+            <span className="inline-flex items-center gap-1.5 text-foreground">
+              <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+              {formatDateVi(runDetail.startedAt, true)}
+              <span className="text-muted-foreground">
+                ({formatDuration(runDetail.startedAt, runDetail.finishedAt, nowMs)})
+              </span>
             </span>
-          )}
-        </div>
-      )}
 
-      {/* Error alert when run FAILED or has errorDetails */}
-      {runDetail?.errorDetails && (
-        <div className="flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <div className="min-w-0 space-y-0.5">
-            <p className="font-semibold">Chi tiết lỗi đợt chạy #{runDetail.id}</p>
-            <p className="break-words text-destructive/90">{runDetail.errorDetails}</p>
+            <span className="text-border">•</span>
+            <span>
+              Chế độ:{' '}
+              <strong className="font-medium text-foreground">
+                {runDetail.mode === 'SYNC_ONLY' ? 'Chỉ đồng bộ GSC' : runDetail.dryRun ? 'Dry-Run' : 'Live'}
+              </strong>
+            </span>
+
+            {runDetail.gscPeriod && (
+              <>
+                <span className="text-border">•</span>
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-foreground">
+                  <Calendar className="h-3 w-3 text-primary" />
+                  {runDetail.gscPeriod.currentStart} → {runDetail.gscPeriod.currentEnd}
+                </span>
+              </>
+            )}
+
+            <span className="text-border">•</span>
+            <span>{formatNumber(runDetail.totalTokens)} tokens</span>
+
+            <span className="text-border">•</span>
+            <span>
+              Zalo:{' '}
+              <strong className={cn('font-medium', runDetail.notifiedAt ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground')}>
+                {runDetail.notifiedAt ? 'Đã gửi' : 'Chưa gửi'}
+              </strong>
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2.5 tabular-nums">
+            <div className="h-1.5 w-28 overflow-hidden rounded-full bg-border">
+              <div
+                className={cn(
+                  'h-full transition-all',
+                  runDetail.status === 'FAILED'
+                    ? 'bg-destructive'
+                    : runDetail.status === 'CANCELLED'
+                      ? 'bg-muted-foreground'
+                      : 'bg-primary',
+                )}
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+            <span className="font-medium text-foreground">
+              {runDetail.processedUrls}/{runDetail.totalUrls} URL
+            </span>
           </div>
         </div>
       )}
 
-      {/* 5-step Workflow Timeline */}
-      {steps.length > 0 && (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          {steps.map((step, index) => (
-            <div
-              key={step.key}
-              className={cn(
-                'flex flex-col gap-1.5 rounded-lg border bg-card p-3 transition-colors',
-                step.status === 'RUNNING' && 'border-primary/60 bg-primary/5 ring-1 ring-primary/20',
-                step.status === 'FAILED' && 'border-destructive/60 bg-destructive/5',
-                step.status === 'COMPLETED' && 'border-border',
-                (step.status === 'PENDING' || step.status === 'SKIPPED') && 'border-border/70 opacity-75',
-              )}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
-                  Bước {index + 1}/{steps.length}
-                </span>
-                <StepIcon status={step.status} />
-              </div>
-              <p className="text-xs font-semibold leading-snug text-foreground">{step.label}</p>
-              <p
-                className={cn(
-                  'line-clamp-2 text-[11px] leading-relaxed',
-                  step.status === 'FAILED' ? 'text-destructive' : 'text-muted-foreground',
-                )}
-                title={step.summary || undefined}
-              >
-                {step.summary || (step.status === 'PENDING' ? 'Đang chờ…' : step.status === 'SKIPPED' ? 'Đã bỏ qua' : 'Hoàn tất')}
-              </p>
+      {/* Row 3 & 4: Error banner (if any) + Compact 5-step progress track */}
+      <div className="space-y-3 p-4">
+        {runDetail?.errorDetails && (
+          <div className="flex items-start gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-semibold">Chi tiết lỗi đợt chạy #{runDetail.id}</p>
+              <p className="break-words text-destructive/90">{runDetail.errorDetails}</p>
             </div>
-          ))}
-        </div>
-      )}
+          </div>
+        )}
+
+        {steps.length > 0 && (
+          <ol className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-5">
+            {steps.map((step, index) => (
+              <li
+                key={step.key}
+                className={cn(
+                  'flex min-w-0 flex-col gap-1 rounded-lg border bg-card px-3 py-2.5 transition-colors',
+                  step.status === 'RUNNING' && 'border-primary/60 bg-primary/5 ring-1 ring-primary/15',
+                  step.status === 'FAILED' && 'border-destructive/50 bg-destructive/5',
+                  step.status === 'COMPLETED' && 'border-border',
+                  (step.status === 'PENDING' || step.status === 'SKIPPED') && 'border-border/60 opacity-70',
+                )}
+              >
+                <div className="flex items-center gap-1.5">
+                  <StepIcon status={step.status} />
+                  <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
+                    Bước {index + 1}
+                  </span>
+                </div>
+                <p className="truncate text-xs font-semibold text-foreground" title={step.label}>
+                  {step.label}
+                </p>
+                <p
+                  className={cn(
+                    'line-clamp-2 text-[11px] leading-snug',
+                    step.status === 'FAILED' ? 'text-destructive' : 'text-muted-foreground',
+                  )}
+                  title={step.summary || undefined}
+                >
+                  {step.summary || (step.status === 'PENDING' ? 'Đang chờ…' : step.status === 'SKIPPED' ? 'Đã bỏ qua' : 'Hoàn tất')}
+                </p>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
     </div>
   )
 }
