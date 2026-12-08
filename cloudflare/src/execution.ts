@@ -1,7 +1,9 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import { HTTPException } from 'hono/http-exception'
-import { integrationConfig, integrationCredentials, googleAccessToken } from './integrations'
-import { recordTrackedArticle } from './seo/workflow'
+import { requestAiChatJson } from './ai-client'
+import { integrationCredentials, googleAccessToken } from './integrations'
+import { recordTrackedArticle } from './seo/tracked-articles'
+import { McpWordPressSeoAdapter } from './seo/wp-adapter'
 import type { CloudflareEnv } from './types'
 
 interface ExecutionRow {
@@ -126,32 +128,14 @@ async function updateSheet(
 }
 
 async function generateArticle(env: CloudflareEnv, prompt: string): Promise<GeneratedArticle> {
-  if (!env.AI_API_KEY) throw new Error('AI_API_KEY is not configured')
-  const config = await integrationConfig(env, 'AI')
-  const baseUrl = String(config.baseUrl || env.AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '')
-  const model = String(config.model || env.AI_MODEL || 'gpt-6-luna')
-  const response = await fetch(`${baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${env.AI_API_KEY}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.7,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: 'Return only valid JSON for an SEO article.' },
-        { role: 'user', content: prompt },
-      ],
-    }),
-    signal: AbortSignal.timeout(120_000),
+  const { data: article } = await requestAiChatJson<GeneratedArticle>(env, {
+    systemPrompt: 'Return only valid JSON for an SEO article.',
+    userContent: prompt,
+    defaultModel: 'gpt-6-luna',
+    temperature: 0.7,
+    timeoutMs: 120_000,
+    errorPrefix: 'AI provider request',
   })
-  requireOk(response, 'AI provider request')
-  const result = await response.json() as { choices?: Array<{ message?: { content?: string } }> }
-  const content = result.choices?.[0]?.message?.content
-  if (!content) throw new Error('AI provider returned no content')
-  const article = JSON.parse(content) as GeneratedArticle
   if (!article.seoTitle || !article.h1 || !article.introduction || !article.conclusion || !article.metaDescription) {
     throw new Error('AI provider response is missing required SEO fields')
   }
@@ -183,8 +167,7 @@ function buildRankMathFocusKeywords(keyword: string, article: GeneratedArticle):
 }
 
 async function syncRankMathSeoMeta(
-  origin: string,
-  authorization: string,
+  wpAdapter: McpWordPressSeoAdapter,
   postId: number,
   keyword: string,
   article: GeneratedArticle,
@@ -194,61 +177,11 @@ async function syncRankMathSeoMeta(
   const seoTitle = article.seoTitle.trim().slice(0, 65)
 
   try {
-    const endpoint = `${origin}/wp-json/mcp/mcp-adapter-default-server`
-    const initRes = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        authorization,
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: `init-seo-${postId}`,
-        method: 'initialize',
-        params: {
-          protocolVersion: '2025-03-26',
-          capabilities: {},
-          clientInfo: { name: 'ihome-automation', version: '1.0.0' },
-        },
-      }),
-      signal: AbortSignal.timeout(20_000),
+    await wpAdapter.updateSeoMeta(postId, {
+      focusKeyword,
+      seoTitle,
+      description,
     })
-    const sessionId = initRes.headers.get('mcp-session-id')
-    const callHeaders: Record<string, string> = {
-      authorization,
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-    }
-    if (sessionId) {
-      callHeaders['Mcp-Session-Id'] = sessionId
-    }
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: callHeaders,
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: `seo-${postId}`,
-        method: 'tools/call',
-        params: {
-          name: 'mcp-adapter-execute-ability',
-          arguments: {
-            ability_name: 'ihome/update-post-seo',
-            parameters: {
-              post_id: postId,
-              focus_keyword: focusKeyword,
-              seo_title: seoTitle,
-              description,
-            },
-          },
-        },
-      }),
-      signal: AbortSignal.timeout(20_000),
-    })
-    if (!response.ok) {
-      console.warn(`Rank Math MCP SEO sync returned status ${response.status} for post ${postId}`)
-    }
   } catch (error) {
     console.warn(`Rank Math MCP SEO sync skipped for post ${postId}:`, error instanceof Error ? error.message : String(error))
   }
@@ -346,7 +279,7 @@ async function createWordPressPost(
   const post = await response.json() as { id?: number; link?: string }
   if (!post.link || !post.id) throw new Error('WordPress returned no post ID or URL')
 
-  await syncRankMathSeoMeta(base.origin, authorization, post.id, keyword, article)
+  await syncRankMathSeoMeta(new McpWordPressSeoAdapter(credentials), post.id, keyword, article)
   return { id: post.id, url: post.link }
 }
 

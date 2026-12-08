@@ -1,12 +1,13 @@
-import { Hono, type Context } from 'hono'
+import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import type { AppEnv } from '../auth'
 import { json, nowIso, parseId, serializeRow, serializeRows } from '../db'
+import { readJson } from '../http'
 import { integrationConfig } from '../integrations'
 import { dispatchExecution } from '../queue'
 import { calculateNextExecution } from '../schedule'
 import type { CloudflareEnv, JsonRecord } from '../types'
-import { computeGscPeriods } from './gsc'
+import { addIsoDays, computeGscPeriods } from './gsc'
 import { applyTaskToWordPress, GuardrailViolationError, rollbackHistoryRecord } from './apply'
 import { enrichLiveRunProgress, extractRunProgress, markActiveRunStepCancelled, summarizeRunTaskRows } from './progress'
 import { findActiveSeoRun, STALE_RUN_TIMEOUT_MS } from './run-lock'
@@ -35,17 +36,16 @@ export interface PrimarySeoJobRow {
   updated_at: string
 }
 
-async function readJsonBody(context: Context<AppEnv>): Promise<JsonRecord> {
-  try {
-    const body: unknown = await context.req.json()
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new HTTPException(400, { message: 'Request body must be a JSON object' })
-    }
-    return body as JsonRecord
-  } catch (error) {
-    if (error instanceof HTTPException) throw error
-    throw new HTTPException(400, { message: 'Invalid JSON request body' })
-  }
+async function syncRunTaskCounters(db: D1Database, runId: number): Promise<void> {
+  const rows = await db.prepare(`
+    SELECT status, token_usage_json FROM seo_url_tasks WHERE run_id = ?
+  `).bind(runId).all<{ status: string; token_usage_json: string | null }>()
+  const summary = summarizeRunTaskRows(rows.results)
+  await db.prepare(`
+    UPDATE seo_optimization_runs
+    SET applied_urls = ?, pending_approval_urls = ?, skipped_urls = ?
+    WHERE id = ?
+  `).bind(summary.applied, summary.pendingApproval, summary.skipped, runId).run()
 }
 
 export async function ensurePrimarySeoJob(env: CloudflareEnv, userId: number): Promise<PrimarySeoJobRow> {
@@ -111,15 +111,6 @@ function formatPrimaryConfigResponse(row: PrimarySeoJobRow) {
   }
 }
 
-function addDaysToIsoDate(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split('-').map(Number)
-  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + days))
-  const yyyy = dt.getUTCFullYear()
-  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0')
-  const dd = String(dt.getUTCDate()).padStart(2, '0')
-  return `${yyyy}-${mm}-${dd}`
-}
-
 function formatRunWithProgress(
   row: Record<string, unknown>,
   liveTasks?: JsonRecord[],
@@ -167,7 +158,7 @@ seoRoutes.get('/config', async (context) => {
 
 seoRoutes.patch('/config', async (context) => {
   const job = await ensurePrimarySeoJob(context.env, context.get('user').id)
-  const body = await readJsonBody(context)
+  const body = await readJson(context)
   const currentConfig = parseSeoJobConfig(JSON.parse(job.job_config))
   const mergedConfig = parseSeoJobConfig({
     ...currentConfig,
@@ -223,7 +214,7 @@ seoRoutes.post('/runs', async (context) => {
   let body: JsonRecord = {}
   const contentType = context.req.header('content-type') || ''
   if (contentType.includes('application/json')) {
-    body = await readJsonBody(context)
+    body = await readJson(context)
   }
 
   const jobConfig = parseSeoJobConfig(JSON.parse(job.job_config))
@@ -294,9 +285,9 @@ seoRoutes.get('/overview', async (context) => {
     : null
 
   const anchorEnd = latestDateRow?.max_date || computeGscPeriods().currentEnd
-  const currentStart = addDaysToIsoDate(anchorEnd, -(days - 1))
-  const prevEnd = addDaysToIsoDate(currentStart, -1)
-  const prevStart = addDaysToIsoDate(prevEnd, -(days - 1))
+  const currentStart = addIsoDays(anchorEnd, -(days - 1))
+  const prevEnd = addIsoDays(currentStart, -1)
+  const prevStart = addIsoDays(prevEnd, -(days - 1))
 
   const dailyRows = siteUrl
     ? await context.env.DB.prepare(`
@@ -544,7 +535,7 @@ seoRoutes.post('/tasks/:id/approve', async (context) => {
   let body: JsonRecord = {}
   const contentType = context.req.header('content-type') || ''
   if (contentType.includes('application/json')) {
-    body = await readJsonBody(context)
+    body = await readJson(context)
   }
 
   const wpAdapter = await createWordPressSeoAdapter(context.env)
@@ -563,15 +554,7 @@ seoRoutes.post('/tasks/:id/approve', async (context) => {
 
     const taskRow = await context.env.DB.prepare('SELECT run_id FROM seo_url_tasks WHERE id = ?').bind(id).first<{ run_id: number }>()
     if (taskRow) {
-      const counts = await context.env.DB.prepare(`
-        SELECT
-          SUM(CASE WHEN status = 'APPLIED' THEN 1 ELSE 0 END) AS applied,
-          SUM(CASE WHEN status IN ('PENDING_APPROVAL', 'NEEDS_REVIEW', 'DRY_RUN_READY') THEN 1 ELSE 0 END) AS pending
-        FROM seo_url_tasks WHERE run_id = ?
-      `).bind(taskRow.run_id).first<{ applied: number; pending: number }>()
-      await context.env.DB.prepare(`
-        UPDATE seo_optimization_runs SET applied_urls = ?, pending_approval_urls = ? WHERE id = ?
-      `).bind(Number(counts?.applied || 0), Number(counts?.pending || 0), taskRow.run_id).run()
+      await syncRunTaskCounters(context.env.DB, taskRow.run_id)
     }
 
     return context.json(result)
@@ -647,8 +630,8 @@ seoRoutes.post('/tasks/:id/retry', async (context) => {
 seoRoutes.post('/tasks/:id/reject', async (context) => {
   const id = parseId(context.req.param('id'))
   if (!id) throw new HTTPException(400, { message: 'Invalid task id' })
-  const task = await context.env.DB.prepare('SELECT id, status FROM seo_url_tasks WHERE id = ?')
-    .bind(id).first<{ id: number; status: string }>()
+  const task = await context.env.DB.prepare('SELECT id, run_id, status FROM seo_url_tasks WHERE id = ?')
+    .bind(id).first<{ id: number; run_id: number; status: string }>()
   if (!task) throw new HTTPException(404, { message: 'SEO task not found' })
   if (task.status === 'APPLIED') {
     throw new HTTPException(400, { message: 'Task đã được áp dụng, hãy dùng Rollback thay vì Reject' })
@@ -662,6 +645,7 @@ seoRoutes.post('/tasks/:id/reject', async (context) => {
     INSERT INTO seo_task_logs (task_id, level, step_name, message, metadata, created_at)
     VALUES (?, 'INFO', 'reject', 'Người dùng đã bỏ qua đề xuất này', ?, ?)
   `).bind(id, json({ userId: context.get('user').id }), timestamp).run()
+  await syncRunTaskCounters(context.env.DB, task.run_id)
   return context.json(serializeRow(updated!))
 })
 

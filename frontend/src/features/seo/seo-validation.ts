@@ -1,3 +1,26 @@
+export const SEO_TITLE_MIN = 35
+export const SEO_TITLE_MAX = 60
+export const SEO_DESC_MIN = 120
+export const SEO_DESC_MAX = 155
+
+export interface SeoMetaDraftValidation {
+  titleHasAmp: boolean
+  descHasAmp: boolean
+  titleValid: boolean
+  descValid: boolean
+}
+
+export function validateSeoMetaDraft(seoTitle: string, seoDescription: string): SeoMetaDraftValidation {
+  const titleHasAmp = seoTitle.includes('&')
+  const descHasAmp = seoDescription.includes('&')
+  return {
+    titleHasAmp,
+    descHasAmp,
+    titleValid: seoTitle.length >= SEO_TITLE_MIN && seoTitle.length <= SEO_TITLE_MAX && !titleHasAmp,
+    descValid: seoDescription.length >= SEO_DESC_MIN && seoDescription.length <= SEO_DESC_MAX && !descHasAmp,
+  }
+}
+
 export type SeoQuickSettingsValidation =
   | { ok: true; maxUrlsPerRun: number; minConfidenceScore: number }
   | { ok: false; error: string }

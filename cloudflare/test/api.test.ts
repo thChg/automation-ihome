@@ -409,5 +409,22 @@ describe('API automation jobs & integrations routes', () => {
     )
     expect(groupsRes.status).toBe(200)
     expect(await groupsRes.json()).toEqual({ total: 1, groups: [{ groupId: 'g-1', name: 'SEO Team' }] })
+
+    // HTTP 200 with Zalo error !== 0 on test-send must return 502
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: -216, message: 'Token expired' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    const failSend = await api.fetch(
+      new Request('http://localhost/api/automation/integrations/zalo/test-send', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ groupId: 'g-1', message: 'Test' }),
+      }),
+      env,
+    )
+    expect(failSend.status).toBe(502)
   })
 })

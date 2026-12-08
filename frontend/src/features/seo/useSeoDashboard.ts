@@ -15,6 +15,29 @@ import {
 import { extractApiError } from '../../lib/utils'
 import { parseSeoQuickSettings } from './seo-validation'
 
+async function fetchSeoDashboardBundle(targetDays: number, preferredRunId?: number | null) {
+  const [cfg, ov, runList, histList, artList] = await Promise.all([
+    seoApi.getConfig(),
+    seoApi.getOverview(targetDays),
+    seoApi.listRuns(),
+    seoApi.listHistory(),
+    seoApi.listTrackedArticles(),
+  ])
+  const hasPreferred = preferredRunId != null && runList.data.some((r) => r.id === preferredRunId)
+  const nextRunId = hasPreferred ? preferredRunId : (runList.data[0]?.id ?? null)
+  const detail = nextRunId ? (await seoApi.getRun(nextRunId)).data : null
+
+  return {
+    config: cfg.data,
+    overview: ov.data,
+    runs: runList.data,
+    history: histList.data,
+    articles: artList.data,
+    nextRunId,
+    runDetail: detail,
+  }
+}
+
 export function useSeoDashboard() {
   const [days, setDays] = useState(28)
   const [loading, setLoading] = useState(true)
@@ -50,28 +73,14 @@ export function useSeoDashboard() {
 
   const loadAll = useCallback(async (targetDays: number, preferredRunId?: number | null) => {
     try {
-      const [cfg, ov, runList, histList, artList] = await Promise.all([
-        seoApi.getConfig(),
-        seoApi.getOverview(targetDays),
-        seoApi.listRuns(),
-        seoApi.listHistory(),
-        seoApi.listTrackedArticles(),
-      ])
-      setConfigRes(cfg.data)
-      setOverview(ov.data)
-      setRuns(runList.data)
-      setHistory(histList.data)
-      setArticles(artList.data)
-
-      const hasPreferred = preferredRunId != null && runList.data.some((r) => r.id === preferredRunId)
-      const nextRunId = hasPreferred ? preferredRunId : (runList.data[0]?.id ?? null)
-      setSelectedRunId(nextRunId)
-      if (nextRunId) {
-        const detail = await seoApi.getRun(nextRunId)
-        setRunDetail(detail.data)
-      } else {
-        setRunDetail(null)
-      }
+      const bundle = await fetchSeoDashboardBundle(targetDays, preferredRunId)
+      setConfigRes(bundle.config)
+      setOverview(bundle.overview)
+      setRuns(bundle.runs)
+      setHistory(bundle.history)
+      setArticles(bundle.articles)
+      setSelectedRunId(bundle.nextRunId)
+      setRunDetail(bundle.runDetail)
     } catch (err) {
       toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
     } finally {
@@ -83,27 +92,15 @@ export function useSeoDashboard() {
     let active = true
     async function loadInitial() {
       try {
-        const [cfg, ov, runList, histList, artList] = await Promise.all([
-          seoApi.getConfig(),
-          seoApi.getOverview(28),
-          seoApi.listRuns(),
-          seoApi.listHistory(),
-          seoApi.listTrackedArticles(),
-        ])
+        const bundle = await fetchSeoDashboardBundle(28)
         if (!active) return
-        setConfigRes(cfg.data)
-        setOverview(ov.data)
-        setRuns(runList.data)
-        setHistory(histList.data)
-        setArticles(artList.data)
-        const nextRunId = runList.data[0]?.id ?? null
-        setSelectedRunId(nextRunId)
-        if (nextRunId) {
-          const detail = await seoApi.getRun(nextRunId)
-          if (active) setRunDetail(detail.data)
-        } else {
-          setRunDetail(null)
-        }
+        setConfigRes(bundle.config)
+        setOverview(bundle.overview)
+        setRuns(bundle.runs)
+        setHistory(bundle.history)
+        setArticles(bundle.articles)
+        setSelectedRunId(bundle.nextRunId)
+        setRunDetail(bundle.runDetail)
       } catch (err) {
         if (active) toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
       } finally {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { parseSeoQuickSettings } from '../src/features/seo/seo-validation.ts'
+import { parseSeoQuickSettings, validateSeoMetaDraft } from '../src/features/seo/seo-validation.ts'
 
 describe('parseSeoQuickSettings', () => {
   it('rejects empty inputs instead of silently coercing "" to 0', () => {
@@ -30,5 +30,27 @@ describe('parseSeoQuickSettings', () => {
       maxUrlsPerRun: 20,
       minConfidenceScore: 100,
     })
+  })
+})
+
+describe('validateSeoMetaDraft', () => {
+  it('checks title (35-60), description (120-155), and forbids & character', () => {
+    const valid = validateSeoMetaDraft(
+      'Robot Hút Bụi Lau Nhà Dreame X40 Chính Hãng',
+      'Mua robot hút bụi lau nhà Dreame X40 Ultra chính hãng tại iHome Store, lực hút mạnh, tự giặt giẻ và bảo hành tận nơi toàn quốc.',
+    )
+    assert.equal(valid.titleValid, true)
+    assert.equal(valid.descValid, true)
+    assert.equal(valid.titleHasAmp, false)
+    assert.equal(valid.descHasAmp, false)
+
+    const withAmp = validateSeoMetaDraft(
+      'Robot Hút Bụi & Lau Nhà Dreame X40 Chính Hãng',
+      'Mua robot hút bụi & lau nhà Dreame X40 Ultra chính hãng tại iHome Store, lực hút mạnh, tự giặt giẻ và bảo hành tận nơi toàn quốc.',
+    )
+    assert.equal(withAmp.titleHasAmp, true)
+    assert.equal(withAmp.descHasAmp, true)
+    assert.equal(withAmp.titleValid, false)
+    assert.equal(withAmp.descValid, false)
   })
 })

@@ -9,9 +9,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  Label,
 } from '../../components/ui'
 import { formatDateVi, formatNumber } from '../../lib/utils'
+import { SeoMetaReadonlyField } from './SeoMetaReadonlyField'
 
 interface SeoHistoryDiffModalProps {
   item: SeoHistoryItem
@@ -59,34 +59,23 @@ export function SeoHistoryDiffModal({ item, onClose }: SeoHistoryDiffModalProps)
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Trước áp dụng</h3>
-              <div className="space-y-1">
-                <Label className="text-muted-foreground">SEO Title</Label>
-                <p className="rounded-md border border-border bg-card px-3 py-2 text-xs">
-                  {item.beforeJson?.rankMath?.seoTitle || '(Dùng mặc định)'}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-muted-foreground">Meta Description</Label>
-                <p className="rounded-md border border-border bg-card px-3 py-2 text-xs leading-relaxed">
-                  {item.beforeJson?.rankMath?.description || '(Chưa thiết lập)'}
-                </p>
-              </div>
+              <SeoMetaReadonlyField label="SEO Title" value={item.beforeJson?.rankMath?.seoTitle || '(Dùng mặc định)'} />
+              <SeoMetaReadonlyField
+                label="Meta Description"
+                value={item.beforeJson?.rankMath?.description || '(Chưa thiết lập)'}
+                relaxed
+              />
             </div>
 
             <div className="space-y-3 rounded-xl border border-primary/35 bg-card p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-primary">Sau áp dụng</h3>
-              <div className="space-y-1">
-                <Label className="text-muted-foreground">SEO Title mới</Label>
-                <p className="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs font-medium">
-                  {item.afterJson?.rankMath?.seoTitle || '—'}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-muted-foreground">Meta Description mới</Label>
-                <p className="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs leading-relaxed">
-                  {item.afterJson?.rankMath?.description || '—'}
-                </p>
-              </div>
+              <SeoMetaReadonlyField label="SEO Title mới" value={item.afterJson?.rankMath?.seoTitle || '—'} variant="muted" />
+              <SeoMetaReadonlyField
+                label="Meta Description mới"
+                value={item.afterJson?.rankMath?.description || '—'}
+                variant="muted"
+                relaxed
+              />
             </div>
           </div>
 

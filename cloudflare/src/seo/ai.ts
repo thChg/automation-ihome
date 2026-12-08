@@ -1,4 +1,4 @@
-import { integrationConfig } from '../integrations'
+import { requestAiChatJson } from '../ai-client'
 import type { CloudflareEnv } from '../types'
 import type { SeoActionScope, SeoAiProposal, SeoIssueType, SeoWpSnapshot } from './types'
 
@@ -65,11 +65,6 @@ const SYSTEM_PROMPT = [
 ].join('\n')
 
 export async function analyzeUrlWithAi(env: CloudflareEnv, input: AnalyzeUrlInput): Promise<AnalyzeUrlOutput> {
-  if (!env.AI_API_KEY) throw new Error('AI_API_KEY is not configured')
-  const config = await integrationConfig(env, 'AI')
-  const baseUrl = String(config.baseUrl || env.AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '')
-  const model = String(config.model || env.AI_MODEL || 'gpt-4o-mini')
-
   const primaryFocusKeyword = (input.snapshot.rankMath.focusKeyword || '').split(',')[0]?.trim() || null
   const userPayload = {
     url: input.snapshot.link,
@@ -89,35 +84,14 @@ export async function analyzeUrlWithAi(env: CloudflareEnv, input: AnalyzeUrlInpu
     content_excerpt_html: truncateHtmlForPrompt(input.snapshot.content, 12_000),
   }
 
-  const response = await fetch(`${baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${env.AI_API_KEY}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.4,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: JSON.stringify(userPayload) },
-      ],
-    }),
-    signal: AbortSignal.timeout(90_000),
+  const { data: parsed, tokenUsage } = await requestAiChatJson<Partial<SeoAiProposal>>(env, {
+    systemPrompt: SYSTEM_PROMPT,
+    userContent: JSON.stringify(userPayload),
+    defaultModel: 'gpt-4o-mini',
+    temperature: 0.4,
+    timeoutMs: 90_000,
+    errorPrefix: 'AI SEO analysis',
   })
-  if (!response.ok) {
-    throw new Error(`AI SEO analysis failed with HTTP ${response.status}`)
-  }
-
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>
-    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
-  }
-  const rawContent = data.choices?.[0]?.message?.content
-  if (!rawContent) throw new Error('AI provider returned empty content')
-
-  const parsed = JSON.parse(rawContent) as Partial<SeoAiProposal>
   if (
     typeof parsed.reason !== 'string'
     || !parsed.reason.trim()
@@ -145,12 +119,8 @@ export async function analyzeUrlWithAi(env: CloudflareEnv, input: AnalyzeUrlInpu
     confidence_score: Math.round(Math.min(100, Math.max(0, parsed.confidence_score))),
   }
 
-  const promptTokens = Number(data.usage?.prompt_tokens || 0)
-  const completionTokens = Number(data.usage?.completion_tokens || 0)
-  const totalTokens = Number(data.usage?.total_tokens || promptTokens + completionTokens)
-
   return {
     proposal,
-    tokenUsage: { promptTokens, completionTokens, totalTokens },
+    tokenUsage,
   }
 }

@@ -6,6 +6,7 @@ import { encodeBase64Url, parseDbJson, readJson, requiredString } from '../http'
 import { googleAccessToken, integrationCredentials, saveIntegration, saveRotatedCredentials } from '../integrations'
 import { listGscSites } from '../seo/gsc'
 import type { CloudflareEnv, JsonRecord } from '../types'
+import { sendZaloGroupTextMessage } from '../zalo'
 
 export const integrationRoutes = new Hono<AppEnv>()
 
@@ -329,16 +330,11 @@ integrationRoutes.post('/zalo/test-send', async (context) => {
   const message = requiredString(body.message, 'message')
   const credentials = await integrationCredentials<{ accessToken: string }>(context.env, 'ZALO')
   if (!credentials?.accessToken) throw new HTTPException(400, { message: 'Zalo integration is not connected' })
-  const response = await fetch('https://openapi.zalo.me/v3.0/oa/group/message', {
-    method: 'POST',
-    headers: { access_token: credentials.accessToken, 'content-type': 'application/json' },
-    body: JSON.stringify({ recipient: { group_id: groupId }, message: { text: message } }),
-  })
-  const result = await response.json() as { data?: { message_id?: string }; message_id?: string }
-  if (!response.ok) throw new HTTPException(502, { message: 'Zalo message send failed' })
+  const result = await sendZaloGroupTextMessage(credentials.accessToken, groupId, message)
+  if (!result.ok) throw new HTTPException(502, { message: result.errorMessage || 'Zalo message send failed' })
   return context.json({
     accepted: true,
-    messageId: result.data?.message_id || result.message_id,
+    messageId: result.messageId || undefined,
     deliveryStatus: 'API_ACCEPTED_NOT_DELIVERY_CONFIRMED',
   })
 })
