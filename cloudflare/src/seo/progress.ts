@@ -346,3 +346,60 @@ export async function markActiveRunStepCancelled(
     updates,
   })
 }
+
+export interface RunTaskSummary {
+  totalUrls: number
+  processed: number
+  applied: number
+  pendingApproval: number
+  skipped: number
+  failed: number
+  totalTokens: number
+}
+
+export function summarizeRunTaskRows(
+  rows: ReadonlyArray<{
+    status?: unknown
+    tokenUsageJson?: unknown
+    tokenUsage?: unknown
+    token_usage_json?: string | null
+  }>,
+): RunTaskSummary {
+  let processed = 0
+  let applied = 0
+  let pendingApproval = 0
+  let skipped = 0
+  let failed = 0
+  let totalTokens = 0
+
+  for (const row of rows) {
+    const st = String(row.status || '')
+    if (st !== 'QUEUED' && st !== 'RUNNING') processed += 1
+    if (st === 'APPLIED') applied += 1
+    if (st === 'PENDING_APPROVAL' || st === 'NEEDS_REVIEW' || st === 'DRY_RUN_READY') pendingApproval += 1
+    if (st === 'SKIPPED') skipped += 1
+    if (st === 'FAILED') failed += 1
+
+    const rawUsage = row.tokenUsageJson ?? row.tokenUsage ?? row.token_usage_json
+    if (typeof rawUsage === 'string' && rawUsage) {
+      try {
+        const parsed = JSON.parse(rawUsage) as { totalTokens?: number }
+        totalTokens += Number(parsed.totalTokens || 0)
+      } catch {
+        // ignore invalid token JSON
+      }
+    } else if (rawUsage && typeof rawUsage === 'object') {
+      totalTokens += Number((rawUsage as { totalTokens?: number }).totalTokens || 0)
+    }
+  }
+
+  return {
+    totalUrls: rows.length,
+    processed,
+    applied,
+    pendingApproval,
+    skipped,
+    failed,
+    totalTokens,
+  }
+}

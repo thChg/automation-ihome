@@ -10,7 +10,6 @@ import {
   classifyUrlIssue,
   computeGscPeriods,
   computeGscPeriodsFromEndDate,
-  evaluateImpactStatus,
   fetchGscDailySiteMetrics,
   fetchGscPageMetrics,
   fetchGscTopQueriesForUrl,
@@ -19,12 +18,16 @@ import {
   type GscQueryMetric,
 } from './gsc'
 import { normalizeSeoUrl, validateSeoProposal } from './guardrails'
+import { evaluatePending28DayImpacts } from './impact'
 import {
   extractRunProgress,
   markActiveRunStepFailed,
   parseOutputSummaryObject,
+  summarizeRunTaskRows,
   updateRunStepProgress,
 } from './progress'
+import { acquireRunLock, addSeoTaskLog, isRunCancelled, STALE_RUN_TIMEOUT_MS } from './run-lock'
+import { recordTrackedArticle, syncDraftTrackedArticles } from './tracked-articles'
 import {
   parseSeoJobConfig,
   type SeoIssueType,
@@ -35,7 +38,13 @@ import {
 } from './types'
 import { createWordPressSeoAdapter, type WordPressSeoAdapter } from './wp-adapter'
 
-export const STALE_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000
+export {
+  acquireRunLock,
+  evaluatePending28DayImpacts,
+  recordTrackedArticle,
+  STALE_RUN_TIMEOUT_MS,
+  syncDraftTrackedArticles,
+}
 
 const WP_RETRY_OPTIONS = {
   retries: {
@@ -69,255 +78,6 @@ async function defaultGetGoogleToken(env: CloudflareEnv): Promise<string> {
   const credentials = await integrationCredentials<{ refreshToken: string }>(env, 'GOOGLE')
   if (!credentials?.refreshToken) throw new Error('Google integration is not connected')
   return googleAccessToken(env, credentials.refreshToken)
-}
-
-async function addTaskLog(
-  db: D1Database,
-  taskId: number,
-  level: 'INFO' | 'WARN' | 'ERROR',
-  stepName: string,
-  message: string,
-  metadata: Record<string, unknown> = {},
-): Promise<void> {
-  await db.prepare(`
-    INSERT INTO seo_task_logs (task_id, level, step_name, message, metadata, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).bind(taskId, level, stepName, message, json(metadata), nowIso()).run()
-}
-
-export async function recordTrackedArticle(
-  db: D1Database,
-  input: {
-    executionId: number | null
-    wpPostId: number
-    url: string
-    title: string
-    focusKeyword: string | null
-    wpStatus: 'draft' | 'publish' | 'trash'
-  },
-): Promise<void> {
-  const ts = nowIso()
-  let normalized = input.url
-  if (input.wpStatus === 'publish') {
-    try {
-      normalized = normalizeSeoUrl(input.url)
-    } catch {
-      normalized = input.url
-    }
-  }
-  await db.prepare(`
-    INSERT INTO seo_tracked_articles
-      (execution_id, wp_post_id, url, title, focus_keyword, wp_status, last_synced_at, published_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(wp_post_id) DO UPDATE SET
-      execution_id = COALESCE(excluded.execution_id, seo_tracked_articles.execution_id),
-      url = excluded.url,
-      title = excluded.title,
-      focus_keyword = COALESCE(excluded.focus_keyword, seo_tracked_articles.focus_keyword),
-      wp_status = excluded.wp_status,
-      last_synced_at = excluded.last_synced_at
-  `).bind(
-    input.executionId,
-    input.wpPostId,
-    normalized,
-    input.title,
-    input.focusKeyword,
-    input.wpStatus,
-    ts,
-    ts,
-  ).run()
-}
-
-export async function syncDraftTrackedArticles(
-  db: D1Database,
-  wpAdapter: WordPressSeoAdapter,
-  limit = 10,
-): Promise<{ checked: number; promoted: number }> {
-  const rows = await db.prepare(`
-    SELECT id, wp_post_id, url, title
-    FROM seo_tracked_articles
-    WHERE wp_status != 'publish' AND wp_status != 'trash'
-    ORDER BY COALESCE(last_synced_at, published_at) ASC, id ASC
-    LIMIT ?
-  `).bind(Math.min(20, Math.max(1, limit))).all<{ id: number; wp_post_id: number; url: string; title: string }>()
-
-  let checked = 0
-  let promoted = 0
-  for (const row of rows.results) {
-    checked += 1
-    try {
-      const live = await wpAdapter.resolvePostStatusById(row.wp_post_id)
-      const ts = nowIso()
-      if (!live) {
-        await db.prepare(`UPDATE seo_tracked_articles SET last_synced_at = ? WHERE id = ?`).bind(ts, row.id).run()
-        continue
-      }
-      if (live.status === 'publish') {
-        let normalizedUrl = live.link
-        try {
-          normalizedUrl = normalizeSeoUrl(live.link)
-        } catch {
-          normalizedUrl = live.link
-        }
-        await db.prepare(`
-          UPDATE seo_tracked_articles
-          SET url = ?, title = COALESCE(NULLIF(?, ''), title), wp_status = 'publish', last_synced_at = ?, published_at = ?
-          WHERE id = ?
-        `).bind(normalizedUrl, live.title, ts, ts, row.id).run()
-        promoted += 1
-      } else {
-        const nextStatus = live.status === 'trash' ? 'trash' : 'draft'
-        await db.prepare(`
-          UPDATE seo_tracked_articles SET wp_status = ?, last_synced_at = ? WHERE id = ?
-        `).bind(nextStatus, ts, row.id).run()
-      }
-    } catch {
-      // non-blocking per article so one WP error never aborts GSC sync
-    }
-  }
-
-  return { checked, promoted }
-}
-
-function formatUtcIsoDate(date: Date): string {
-  const yyyy = date.getUTCFullYear()
-  const mm = String(date.getUTCMonth() + 1).padStart(2, '0')
-  const dd = String(date.getUTCDate()).padStart(2, '0')
-  return `${yyyy}-${mm}-${dd}`
-}
-
-export async function evaluatePending28DayImpacts(
-  db: D1Database,
-  accessToken: string,
-  siteUrl: string,
-  now = new Date(),
-  fetchPagesFn: typeof fetchGscPageMetrics = fetchGscPageMetrics,
-): Promise<{ evaluated: number; improved: number; declined: number; noChange: number }> {
-  const cutoffIso = new Date(now.getTime() - 28 * 24 * 60 * 60 * 1000).toISOString()
-  const rows = await db.prepare(`
-    SELECT id, url, applied_at, baseline_clicks, baseline_impressions, baseline_ctr, baseline_position
-    FROM seo_optimization_history
-    WHERE is_rolled_back = 0 AND impact_evaluated_at IS NULL AND applied_at <= ?
-    ORDER BY applied_at ASC
-    LIMIT 30
-  `).bind(cutoffIso).all<{
-    id: number
-    url: string
-    applied_at: string
-    baseline_clicks: number
-    baseline_impressions: number
-    baseline_ctr: number
-    baseline_position: number
-  }>()
-
-  let evaluated = 0
-  let improved = 0
-  let declined = 0
-  let noChange = 0
-  const maxEnd = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000)
-
-  for (const row of rows.results) {
-    const appliedDate = new Date(row.applied_at)
-    const startDate = new Date(appliedDate.getTime() + 1 * 24 * 60 * 60 * 1000)
-    const idealEnd = new Date(appliedDate.getTime() + 28 * 24 * 60 * 60 * 1000)
-    const endDate = idealEnd < maxEnd ? idealEnd : maxEnd
-    if (endDate <= startDate) continue
-
-    const gscRows = await fetchPagesFn(
-      accessToken,
-      siteUrl,
-      formatUtcIsoDate(startDate),
-      formatUtcIsoDate(endDate),
-      row.url,
-    )
-    const matched = gscRows.find((r) => {
-      try {
-        return normalizeSeoUrl(r.url) === normalizeSeoUrl(row.url)
-      } catch {
-        return r.url === row.url
-      }
-    }) || gscRows[0]
-
-    const post28d = matched
-      ? { clicks: matched.clicks, impressions: matched.impressions, ctr: matched.ctr, position: matched.position }
-      : { clicks: 0, impressions: 0, ctr: 0, position: 0 }
-
-    const status = evaluateImpactStatus(
-      {
-        clicks: Number(row.baseline_clicks || 0),
-        impressions: Number(row.baseline_impressions || 0),
-        ctr: Number(row.baseline_ctr || 0),
-        position: Number(row.baseline_position || 0),
-      },
-      post28d,
-    )
-
-    await db.prepare(`
-      UPDATE seo_optimization_history
-      SET post_28d_clicks = ?, post_28d_impressions = ?, post_28d_ctr = ?, post_28d_position = ?,
-          impact_status = ?, impact_evaluated_at = ?
-      WHERE id = ?
-    `).bind(
-      post28d.clicks,
-      post28d.impressions,
-      post28d.ctr,
-      post28d.position,
-      status,
-      now.toISOString(),
-      row.id,
-    ).run()
-
-    evaluated += 1
-    if (status === 'IMPROVED') improved += 1
-    else if (status === 'DECLINED') declined += 1
-    else noChange += 1
-  }
-
-  return { evaluated, improved, declined, noChange }
-}
-
-export async function acquireRunLock(
-  db: D1Database,
-  currentRunId: number,
-  now = new Date(),
-): Promise<{ acquired: boolean; expiredRunIds: number[] }> {
-  const cutoffIso = new Date(now.getTime() - STALE_RUN_TIMEOUT_MS).toISOString()
-  const staleRows = await db.prepare(`
-    SELECT id, execution_id FROM seo_optimization_runs
-    WHERE status = 'RUNNING' AND id != ? AND started_at < ?
-  `).bind(currentRunId, cutoffIso).all<{ id: number; execution_id: number }>()
-
-  const expiredRunIds = staleRows.results.map((r) => r.id)
-  if (staleRows.results.length > 0) {
-    const ts = now.toISOString()
-    const statements = staleRows.results.flatMap((row) => [
-      db.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED', finished_at = ? WHERE id = ?`).bind(ts, row.id),
-      db.prepare(`
-        UPDATE seo_url_tasks
-        SET status = 'FAILED', current_step = 'FAILED_STALE_RUN', error_message = 'Đợt chạy bị timeout quá 2 giờ', updated_at = ?
-        WHERE run_id = ? AND status IN ('QUEUED', 'RUNNING')
-      `).bind(ts, row.id),
-      db.prepare(`
-        UPDATE automation_executions
-        SET status = 'FAILED', completed_at = ?, error_details = 'SEO optimization run expired (>2h)', updated_at = ?
-        WHERE id = ? AND status IN ('PENDING', 'RUNNING')
-      `).bind(ts, ts, row.execution_id),
-      db.prepare(`
-        UPDATE automation_execution_queue
-        SET status = 'FAILED', updated_at = ?
-        WHERE execution_id = ? AND status IN ('PENDING', 'RUNNING')
-      `).bind(ts, row.execution_id),
-    ])
-    await db.batch(statements)
-  }
-
-  const otherActive = await db.prepare(`
-    SELECT id FROM seo_optimization_runs
-    WHERE status = 'RUNNING' AND id != ?
-    LIMIT 1
-  `).bind(currentRunId).first<{ id: number }>()
-
-  return { acquired: !otherActive, expiredRunIds }
 }
 
 async function loadExecutionAndRun(env: CloudflareEnv, params: SeoWorkflowParams) {
@@ -648,7 +408,7 @@ export async function processSingleUrlTask(
           UPDATE seo_url_tasks SET status = 'SKIPPED', current_step = 'SKIPPED_UNRESOLVED', error_message = ?, updated_at = ?
           WHERE id = ?
         `).bind('Không tìm thấy bài viết/sản phẩm tương ứng trên WordPress', nowIso(), taskId).run()
-        await addTaskLog(env.DB, taskId, 'INFO', 'fetch-wp', 'Bỏ qua URL vì không khớp post/product đang xuất bản')
+        await addSeoTaskLog(env.DB, taskId, 'INFO', 'fetch-wp', 'Bỏ qua URL vì không khớp post/product đang xuất bản')
         return { found: true as const, skipped: true as const }
       }
 
@@ -682,7 +442,7 @@ export async function processSingleUrlTask(
         nowIso(),
         taskId,
       ).run()
-      await addTaskLog(env.DB, taskId, 'INFO', 'fetch-wp', `Đã tải ${fullSnapshot.postType} #${fullSnapshot.wpPostId} từ WordPress`, {
+      await addSeoTaskLog(env.DB, taskId, 'INFO', 'fetch-wp', `Đã tải ${fullSnapshot.postType} #${fullSnapshot.wpPostId} từ WordPress`, {
         wpPostId: fullSnapshot.wpPostId,
         postType: fullSnapshot.postType,
         hasFlatsomeShortcodes: fullSnapshot.hasFlatsomeShortcodes,
@@ -757,7 +517,7 @@ export async function processSingleUrlTask(
         taskId,
       ).run()
 
-      await addTaskLog(env.DB, taskId, validation.passed ? 'INFO' : 'WARN', 'validate-guardrails', `Hoàn tất phân tích AI (${nextStatus})`, {
+      await addSeoTaskLog(env.DB, taskId, validation.passed ? 'INFO' : 'WARN', 'validate-guardrails', `Hoàn tất phân tích AI (${nextStatus})`, {
         confidenceScore: aiResult.proposal.confidence_score,
         effectiveScope: validation.effectiveScope,
         guardrailIssues: validation.issues,
@@ -788,38 +548,19 @@ export async function processSingleUrlTask(
         UPDATE seo_url_tasks SET status = 'FAILED', current_step = 'FAILED', error_message = ?, updated_at = ?
         WHERE id = ?
       `).bind(message.slice(0, 500), nowIso(), taskId).run()
-      await addTaskLog(env.DB, taskId, 'ERROR', 'process-url', message.slice(0, 500))
+      await addSeoTaskLog(env.DB, taskId, 'ERROR', 'process-url', message.slice(0, 500))
     })
   }
-}
-
-async function isRunCancelled(db: D1Database, runId: number): Promise<boolean> {
-  const row = await db.prepare('SELECT status FROM seo_optimization_runs WHERE id = ?')
-    .bind(runId)
-    .first<{ status: string }>()
-  return row?.status === 'CANCELLED'
 }
 
 async function refreshRunCountersAndFinalize(
   env: CloudflareEnv,
   executionId: number,
   runId: number,
-): Promise<{
-  status: 'COMPLETED' | 'PARTIAL_FAILED' | 'CANCELLED'
-  totalUrls: number
-  processed: number
-  applied: number
-  pendingApproval: number
-  skipped: number
-  failed: number
-  totalTokens: number
-}> {
-  const currentRunStatus = await env.DB.prepare('SELECT status FROM seo_optimization_runs WHERE id = ?')
-    .bind(runId)
-    .first<{ status: string }>()
-  if (currentRunStatus?.status === 'CANCELLED') {
+) {
+  if (await isRunCancelled(env.DB, runId)) {
     return {
-      status: 'CANCELLED',
+      status: 'CANCELLED' as const,
       totalUrls: 0,
       processed: 0,
       applied: 0,
@@ -829,34 +570,13 @@ async function refreshRunCountersAndFinalize(
       totalTokens: 0,
     }
   }
+
   const rows = await env.DB.prepare(`
     SELECT status, token_usage_json FROM seo_url_tasks WHERE run_id = ?
   `).bind(runId).all<{ status: string; token_usage_json: string | null }>()
 
-  let processed = 0
-  let applied = 0
-  let pendingApproval = 0
-  let skipped = 0
-  let failed = 0
-  let totalTokens = 0
-
-  for (const row of rows.results) {
-    if (row.status !== 'QUEUED' && row.status !== 'RUNNING') processed += 1
-    if (row.status === 'APPLIED') applied += 1
-    if (row.status === 'PENDING_APPROVAL' || row.status === 'NEEDS_REVIEW' || row.status === 'DRY_RUN_READY') pendingApproval += 1
-    if (row.status === 'SKIPPED') skipped += 1
-    if (row.status === 'FAILED') failed += 1
-    if (row.token_usage_json) {
-      try {
-        const usage = JSON.parse(row.token_usage_json) as { totalTokens?: number }
-        totalTokens += Number(usage.totalTokens || 0)
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  const finalStatus: 'COMPLETED' | 'PARTIAL_FAILED' = failed > 0 ? 'PARTIAL_FAILED' : 'COMPLETED'
+  const summary = summarizeRunTaskRows(rows.results)
+  const finalStatus: 'COMPLETED' | 'PARTIAL_FAILED' = summary.failed > 0 ? 'PARTIAL_FAILED' : 'COMPLETED'
   const ts = nowIso()
 
   const execRow = await env.DB.prepare('SELECT output_summary FROM automation_executions WHERE id = ?')
@@ -869,24 +589,25 @@ async function refreshRunCountersAndFinalize(
   const existingProgress = extractRunProgress(existingSummary, {
     status: finalStatus,
     mode: runMeta?.mode || 'SYNC_AND_OPTIMIZE',
-    totalUrls: rows.results.length,
-    processedUrls: processed,
-    appliedUrls: applied,
-    pendingApprovalUrls: pendingApproval,
-    failedUrls: failed,
+    totalUrls: summary.totalUrls,
+    processedUrls: summary.processed,
+    appliedUrls: summary.applied,
+    pendingApprovalUrls: summary.pendingApproval,
+    failedUrls: summary.failed,
     notifiedAt: runMeta?.notified_at ?? null,
     startedAt: runMeta?.started_at || ts,
     finishedAt: ts,
     errorDetails: null,
   })
+
   const finalSteps = existingProgress.steps.map((stepItem) => {
-    if (stepItem.key === 'PROCESS_URLS' && rows.results.length > 0) {
+    if (stepItem.key === 'PROCESS_URLS' && summary.totalUrls > 0) {
       return {
         ...stepItem,
-        status: (failed > 0 && applied === 0 && pendingApproval === 0 ? 'FAILED' : 'COMPLETED') as 'FAILED' | 'COMPLETED',
+        status: (summary.failed > 0 && summary.applied === 0 && summary.pendingApproval === 0 ? 'FAILED' : 'COMPLETED') as 'FAILED' | 'COMPLETED',
         startedAt: stepItem.startedAt ?? ts,
         finishedAt: ts,
-        summary: `Hoàn tất ${processed}/${rows.results.length} URL (${applied} áp dụng · ${pendingApproval} chờ duyệt · ${skipped} bỏ qua · ${failed} lỗi)`,
+        summary: `Hoàn tất ${summary.processed}/${summary.totalUrls} URL (${summary.applied} áp dụng · ${summary.pendingApproval} chờ duyệt · ${summary.skipped} bỏ qua · ${summary.failed} lỗi)`,
       }
     }
     if (stepItem.key === 'FINALIZE') {
@@ -895,13 +616,14 @@ async function refreshRunCountersAndFinalize(
         status: 'COMPLETED' as const,
         startedAt: stepItem.startedAt ?? ts,
         finishedAt: ts,
-        summary: rows.results.length > 0
-          ? `Đã chốt kết quả: ${applied} áp dụng · ${pendingApproval} chờ duyệt · ${failed} lỗi · ${totalTokens.toLocaleString('en-US')} tokens`
+        summary: summary.totalUrls > 0
+          ? `Đã chốt kết quả: ${summary.applied} áp dụng · ${summary.pendingApproval} chờ duyệt · ${summary.failed} lỗi · ${summary.totalTokens.toLocaleString('en-US')} tokens`
           : 'Đã chốt kết quả đồng bộ (0 URL tối ưu)',
       }
     }
     return stepItem
   })
+
   const finalProgress = {
     ...existingProgress,
     currentStep: 'FINALIZE' as const,
@@ -916,16 +638,27 @@ async function refreshRunCountersAndFinalize(
           pending_approval_urls = ?, skipped_urls = ?, failed_urls = ?,
           total_tokens = ?, finished_at = ?
       WHERE id = ?
-    `).bind(finalStatus, rows.results.length, processed, applied, pendingApproval, skipped, failed, totalTokens, ts, runId),
+    `).bind(
+      finalStatus,
+      summary.totalUrls,
+      summary.processed,
+      summary.applied,
+      summary.pendingApproval,
+      summary.skipped,
+      summary.failed,
+      summary.totalTokens,
+      ts,
+      runId,
+    ),
     env.DB.prepare(`
       UPDATE automation_executions
       SET status = ?, completed_at = ?, output_summary = ?, error_details = ?, updated_at = ?
       WHERE id = ?
     `).bind(
-      failed > 0 && applied === 0 && pendingApproval === 0 && rows.results.length > 0 ? 'FAILED' : 'SUCCESS',
+      summary.failed > 0 && summary.applied === 0 && summary.pendingApproval === 0 && summary.totalUrls > 0 ? 'FAILED' : 'SUCCESS',
       ts,
-      json({ ...existingSummary, runId, totalUrls: rows.results.length, processed, applied, pendingApproval, skipped, failed, totalTokens, progress: finalProgress }),
-      failed > 0 ? `${failed} URL thất bại trong đợt chạy SEO` : null,
+      json({ ...existingSummary, runId, ...summary, progress: finalProgress }),
+      summary.failed > 0 ? `${summary.failed} URL thất bại trong đợt chạy SEO` : null,
       ts,
       executionId,
     ),
@@ -934,16 +667,7 @@ async function refreshRunCountersAndFinalize(
     `).bind('COMPLETED', ts, executionId),
   ])
 
-  return {
-    status: finalStatus,
-    totalUrls: rows.results.length,
-    processed,
-    applied,
-    pendingApproval,
-    skipped,
-    failed,
-    totalTokens,
-  }
+  return { status: finalStatus, ...summary }
 }
 
 export async function executeSeoOptimizationRun(
@@ -1010,7 +734,6 @@ export async function executeSeoOptimizationRun(
       taskIds = synced.taskIds
       periods = { ...periods, currentStart: synced.currentStart, currentEnd: synced.currentEnd }
 
-      // Step 2: Resolve pending draft articles from SeoArticleWorkflow (deterministic step)
       const draftStats = await step.do('resolve-draft-tracked-articles', async () => {
         try {
           const draftCount = await env.DB.prepare(`
@@ -1024,7 +747,6 @@ export async function executeSeoOptimizationRun(
         }
       })
 
-      // Step 3: Evaluate 28-day impacts on eligible history records
       let impactStats = { evaluated: 0, improved: 0, declined: 0, noChange: 0 }
       if (ctx.config.siteUrl) {
         impactStats = await step.do('evaluate-28d-impacts', async () => {
