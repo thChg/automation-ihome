@@ -74,13 +74,14 @@ export async function ensurePrimarySeoJob(env: CloudflareEnv, userId: number): P
   }
   const timestamp = nowIso()
 
-  const created = await env.DB.prepare(`
+  await env.DB.prepare(`
     INSERT INTO automation_jobs
       (name, description, job_type, status, schedule_type, cron_expression, timezone, schedule_config,
        job_config, retry_limit, timeout_seconds, created_by, next_execution_at, created_at, updated_at)
-    VALUES (?, ?, 'SEO_GSC_OPTIMIZATION', 'ACTIVE', 'WEEKLY', NULL, ?, ?, ?, 3, 1800, ?, ?, ?, ?)
-    RETURNING id, name, status, schedule_type, cron_expression, timezone, schedule_config,
-              job_config, next_execution_at, last_execution_at, updated_at
+    SELECT ?, ?, 'SEO_GSC_OPTIMIZATION', 'ACTIVE', 'WEEKLY', NULL, ?, ?, ?, 3, 1800, ?, ?, ?, ?
+    WHERE NOT EXISTS (
+      SELECT 1 FROM automation_jobs WHERE job_type = 'SEO_GSC_OPTIMIZATION'
+    )
   `).bind(
     'GSC SEO Auto-Optimization',
     'Đồng bộ dữ liệu Search Console, phân tích và tối ưu Rank Math cho ihomestore.vn',
@@ -91,7 +92,16 @@ export async function ensurePrimarySeoJob(env: CloudflareEnv, userId: number): P
     nextExecutionAt,
     timestamp,
     timestamp,
-  ).first<PrimarySeoJobRow>()
+  ).run()
+
+  const created = await env.DB.prepare(`
+    SELECT id, name, status, schedule_type, cron_expression, timezone, schedule_config,
+           job_config, next_execution_at, last_execution_at, updated_at
+    FROM automation_jobs
+    WHERE job_type = 'SEO_GSC_OPTIMIZATION'
+    ORDER BY id ASC
+    LIMIT 1
+  `).first<PrimarySeoJobRow>()
   if (!created) throw new Error('Failed to create primary SEO optimization job')
   return created
 }

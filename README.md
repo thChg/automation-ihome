@@ -56,45 +56,41 @@ flowchart LR
 
 ## 3. Cấu trúc thư mục
 
+*(Danh sách đầy đủ tất cả API endpoints, bảng D1 và route UI luôn được cập nhật tự động trong [docs/REPO_MAP.md](docs/REPO_MAP.md) qua lệnh `npm run map`.)*
+
 ```text
 ihome-automation/
+├── AGENTS.md                    # Điểm vào ngữ cảnh ngắn gọn cho Antigravity
+├── package.json                 # Lệnh chuẩn ở root (dev, test, lint, build, map, deploy)
+├── scripts/
+│   ├── gen-repo-map.mjs         # Script sinh docs/REPO_MAP.md tất định (0 dependency)
+│   └── gen-repo-map.test.mjs    # Unit test cho script sinh bản đồ repo
+├── .agents/
+│   ├── rules/                   # Antigravity conditional rules (cloudflare-backend, frontend-ui)
+│   └── skills/                  # Workspace skills (VD: quy chuẩn Rank Math SEO)
 ├── cloudflare/                  # Backend Worker + Workflows + Queues + D1 migrations
-│   ├── migrations/
-│   │   ├── 0001_initial.sql     # Bảng users, jobs, executions, queue, integrations, zalo
-│   │   └── 0002_seo_optimization.sql  # Bảng GSC metrics, snapshots, runs, tasks, history, logs
+│   ├── migrations/              # 0001_initial.sql, 0002_seo_optimization.sql
 │   ├── src/
 │   │   ├── index.ts             # Worker entrypoint (fetch, scheduled, queue, workflows)
-│   │   ├── api.ts               # Hono routes: auth, users, jobs, integrations, OAuth
-│   │   ├── auth.ts              # JWT cookie session middleware & RBAC
-│   │   ├── integrations.ts      # Mã hóa AES-GCM & helper Google/WP/Zalo/AI
-│   │   ├── scheduler.ts         # Cron 1 phút quét job đến hạn
-│   │   ├── queue.ts             # Dispatch Workflows & consumer ZALO_QUEUE
-│   │   ├── execution.ts         # SeoArticleWorkflow (Sheets -> AI -> WordPress)
-│   │   └── seo/                 # Module SEO khép kín
-│   │       ├── routes.ts        # API /api/automation/seo/*
-│   │       ├── workflow.ts      # SeoOptimizationRunWorkflow (5 bước + preflight + cancel)
-│   │       ├── gsc.ts           # Google Search Console API + phân loại cơ hội
-│   │       ├── wp-adapter.ts    # WordPress REST + MCP Streamable HTTP (Mcp-Session-Id)
-│   │       ├── ai.ts            # Gọi AI tạo đề xuất SEO Meta / FAQ
-│   │       ├── guardrails.ts    # Bộ luật kiểm duyệt Rank Math & Flatsome/WooCommerce
-│   │       ├── apply.ts         # Ghi WordPress, lưu lịch sử, 1-Click Rollback, Zalo summary
-│   │       ├── progress.ts      # Theo dõi tiến độ 5 bước Workflow Live Monitor
-│   │       └── types.ts         # Kiểu dữ liệu & parse cấu hình job SEO
-│   ├── test/                    # Vitest suite (dùng in-memory SQLite mô phỏng D1)
+│   │   ├── api.ts               # Gắn router gốc /api/*
+│   │   ├── routes/              # auth.ts, users.ts, integrations.ts, jobs.ts
+│   │   ├── seo/                 # Module SEO khép kín (routes, workflow, gsc, wp-adapter, ai, guardrails, apply, impact, progress, run-lock, tracked-articles, types)
+│   │   └── *.ts                 # auth, db, http, integrations, execution, queue, schedule, scheduler, types
+│   ├── test/                    # Vitest suite (in-memory SQLite mô phỏng D1)
 │   ├── .dev.vars.example        # Mẫu biến môi trường local
 │   └── wrangler.jsonc           # Cấu hình Workers, D1, Queues, Workflows, Cron, Assets
 ├── frontend/                    # Ứng dụng React SPA (build vào frontend/dist)
 │   ├── src/
-│   │   ├── api/                 # Axios client & định nghĩa endpoint (auth, users, automation, seo)
-│   │   ├── components/          # AppLayout, ProtectedRoute & thư viện UI primitives (components/ui/)
+│   │   ├── api/                 # Axios client & endpoints (auth, users, automation, seo)
+│   │   ├── components/          # AppLayout, ProtectedRoute & UI primitives (components/ui/)
 │   │   ├── context/             # AuthContext, ThemeContext (Light/Dark)
-│   │   ├── features/            # 6 phân hệ màn hình: auth, automation, seo, users, profile
+│   │   ├── features/            # auth, automation (+ integrations/*Sheet), profile, seo (modular), users
 │   │   └── lib/                 # cn(), extractApiError(), formatNumber(), formatDateVi()
 │   └── test/                    # Unit tests chạy bằng Node built-in `node:test`
-├── docs/                        # Tài liệu kiến trúc, spec & kế hoạch triển khai
-│   ├── PROJECT_MEMORY.md        # Tóm tắt kiến trúc & trạng thái dự án
-│   └── superpowers/             # Design specs & implementation plans
-└── .agents/skills/              # Workspace skills (VD: quy chuẩn Rank Math SEO cho ihomestore.vn)
+└── docs/
+    ├── REPO_MAP.md              # Bản đồ repo tự sinh (routes, D1, bindings, modules)
+    ├── PROJECT_MEMORY.md        # Tóm tắt kiến trúc & trạng thái dự án
+    └── superpowers/             # Design specs & implementation plans
 ```
 
 ---
@@ -115,11 +111,10 @@ npm --prefix cloudflare install
 ```
 
 ### Bước 2: Khởi tạo cơ sở dữ liệu D1 local
-Chạy lần lượt 2 file migration vào D1 local (lưu trong `cloudflare/.wrangler/state/`):
+Chạy cả 2 file migration vào D1 local (lưu trong `cloudflare/.wrangler/state/`):
 
 ```bash
-npm --prefix cloudflare run d1:local
-npm --prefix cloudflare run d1:local:0002
+npm run d1:local
 ```
 
 ### Bước 3: Cấu hình biến môi trường local (`cloudflare/.dev.vars`)
@@ -151,13 +146,13 @@ Bảng mô tả các biến trong `cloudflare/.dev.vars`:
 Lệnh sau sẽ build `frontend/` vào `frontend/dist` và khởi chạy Cloudflare Worker + Workflows + D1 local tại **http://localhost:8787**:
 
 ```bash
-npm --prefix cloudflare run dev
+npm run dev
 ```
 
 *(Tùy chọn khi làm UI cần Hot Reload nhanh)*: mở thêm terminal thứ 2 chạy Vite dev server (đã cấu hình sẵn proxy `/api` → `http://127.0.0.1:8787`):
 
 ```bash
-npm --prefix frontend run dev
+npm run dev:frontend
 ```
 
 ### Bước 5: Tạo tài khoản Admin đầu tiên trên local
@@ -206,20 +201,25 @@ curl "http://localhost:8787/cdn-cgi/local/scheduled"
 
 ---
 
-## 6. Kiểm thử, Lint & Quy ước phát triển
+## 6. Kiểm thử, Lint & Làm việc với Antigravity
 
-Chạy toàn bộ bộ kiểm tra trước khi tạo commit / Pull Request:
+Chạy toàn bộ bộ kiểm tra từ thư mục gốc trước khi tạo commit / Pull Request (`npm test` đã bao gồm kiểm thử backend, frontend, script map và `npm run map:check`):
 
 ```bash
-# Backend (Cloudflare Worker + Workflows + Guardrails + Routes)
-npm --prefix cloudflare test
-npm --prefix cloudflare run typecheck
-
-# Frontend (Unit tests + Oxlint + TypeScript 7 + Vite build)
-node --test frontend/test/utils.test.ts frontend/test/seo-validation.test.ts
-npm --prefix frontend run lint
-npm --prefix frontend run build
+npm test
+npm run lint
+npm run typecheck
+npm run build
 ```
+
+### Tối ưu cho Antigravity & cộng tác viên sau mỗi lần `git pull`
+- **[AGENTS.md](AGENTS.md):** Hướng dẫn khởi động ngắn gọn được Antigravity tự động nạp; liệt kê các file nặng không cần đọc (`worker-configuration.d.ts`, `package-lock.json`, `frontend/dist/`) và checklist cập nhật bản đồ.
+- **[.agents/rules/](.agents/rules/):** Hai rule nạp theo ngữ cảnh (`trigger: model_decision`) cho [cloudflare-backend.md](.agents/rules/cloudflare-backend.md) và [frontend-ui.md](.agents/rules/frontend-ui.md).
+- **[docs/REPO_MAP.md](docs/REPO_MAP.md):** Bản đồ tự sinh tất định toàn bộ API routes, bảng D1, bindings Cloudflare và routes/modules FE. Khi thêm/sửa/xóa API endpoint, bảng D1, binding hoặc trang UI, chạy:
+  ```bash
+  npm run map
+  ```
+  Và kiểm tra khớp 100% trước khi commit bằng `npm run map:check` (hoặc `npm test`).
 
 ### Lưu ý kỹ thuật quan trọng cho người mới
 - **TypeScript 7 (`frontend/tsconfig.app.json`):** Bật `verbatimModuleSyntax: true` (phải dùng `import type` cho type-only imports) và `erasableSyntaxOnly: true` (không dùng `enum` của TypeScript, hãy dùng union string literals).
