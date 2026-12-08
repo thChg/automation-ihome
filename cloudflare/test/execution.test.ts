@@ -299,4 +299,88 @@ describe('SeoArticleWorkflow', () => {
     expect(exec.status).toBe('FAILED')
     expect(exec.error_details).toContain('500')
   })
+
+  it('parses markdown-fenced AI JSON and skips non-blocking MCP SEO sync errors', async () => {
+    const { db, sqlite } = createTestD1()
+    const env = {
+      DB: db,
+      INTEGRATION_ENCRYPTION_KEY: 'enc-key-exec-edge',
+      GOOGLE_CLIENT_ID: 'cid',
+      GOOGLE_CLIENT_SECRET: 'csec',
+      AI_API_KEY: 'ai-key',
+    } as unknown as CloudflareEnv
+
+    await seedArticleJob(env, sqlite, {
+      spreadsheetId: 'sheet-mcp-warn',
+      sheetName: 'Keywords',
+      keywordColumn: 'Keyword',
+      statusColumn: 'Status',
+      titleColumn: 'Title',
+      urlColumn: 'URL',
+    })
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'g-tok-1' }), { status: 200 })
+      }
+      if (url.includes('/values/Keywords')) {
+        return new Response(
+          JSON.stringify({
+            values: [
+              ['Keyword', 'Status', 'Title', 'URL'],
+              ['may tam nuoc mini', 'PENDING', '', ''],
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.includes('/values:batchUpdate')) {
+        return new Response(JSON.stringify({}), { status: 200 })
+      }
+      if (url === 'https://api.openai.com/v1/chat/completions') {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: '```json\n' + JSON.stringify({
+                    seoTitle: 'Review Máy Tăm Nước Mini Chính Hãng',
+                    h1: 'Review Máy Tăm Nước Mini Chính Hãng',
+                    introduction: '<p>Giới thiệu máy tăm nước mini.</p>',
+                    sections: [{ heading: 'Ưu điểm', level: 2, content: 'Nhỏ gọn.' }],
+                    conclusion: '<p>Tổng kết.</p>',
+                    metaDescription: 'Đánh giá máy tăm nước mini chính hãng gọn nhẹ, áp lực nước ổn định và bảo hành tận nơi tại iHome Store.',
+                    seoKeywords: ['máy tăm nước du lịch'],
+                  }) + '\n```',
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.startsWith('https://ihomestore.vn/wp-json/wp/v2/posts?')) {
+        return new Response(JSON.stringify([]), { status: 200 })
+      }
+      if (url === 'https://ihomestore.vn/wp-json/wp/v2/posts' && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 701, link: 'https://ihomestore.vn/?p=701' }), { status: 201 })
+      }
+      if (url === 'https://ihomestore.vn/wp-json/mcp/mcp-adapter-default-server') {
+        return new Response('WAF 503', { status: 503 })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    })
+
+    const workflow = new SeoArticleWorkflow({} as ExecutionContext, env)
+    const { step } = createFakeStep()
+    await workflow.run({ payload: { executionId: 10 } } as WorkflowEvent<{ executionId: number }>, step)
+
+    const exec = sqlite.prepare('SELECT status, output_summary FROM automation_executions WHERE id = 10').get() as {
+      status: string
+      output_summary: string
+    }
+    expect(exec.status).toBe('SUCCESS')
+    expect(JSON.parse(exec.output_summary).processed).toBe(1)
+  })
 })

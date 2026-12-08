@@ -2,6 +2,7 @@ import { HTTPException } from 'hono/http-exception'
 import { json, nowIso } from '../db'
 import { integrationCredentials } from '../integrations'
 import type { CloudflareEnv } from '../types'
+import { sendZaloGroupTextMessage } from '../zalo'
 import { mergeFaqIntoContent, validateSeoProposal } from './guardrails'
 import type { SeoActionScope, SeoAiProposal, SeoWpSnapshot } from './types'
 import type { WordPressSeoAdapter } from './wp-adapter'
@@ -294,19 +295,8 @@ export async function sendZaloRunSummary(
   let failed = 0
   for (const groupId of uniqueGroups) {
     try {
-      const response = await fetch('https://openapi.zalo.me/v3.0/oa/group/message', {
-        method: 'POST',
-        headers: {
-          access_token: credentials.accessToken,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          recipient: { group_id: groupId },
-          message: { text },
-        }),
-        signal: AbortSignal.timeout(20_000),
-      })
-      if (response.ok) sent += 1
+      const result = await sendZaloGroupTextMessage(credentials.accessToken, groupId, text, 20_000)
+      if (result.ok) sent += 1
       else failed += 1
     } catch {
       failed += 1

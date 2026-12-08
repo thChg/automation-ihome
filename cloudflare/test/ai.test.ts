@@ -112,4 +112,38 @@ describe('analyzeUrlWithAi', () => {
       }),
     ).rejects.toThrow(/missing required/i)
   })
+
+  it('strips markdown code fences when AI provider wraps JSON output', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: '```json\n' + JSON.stringify({
+                  reason: 'Fenced JSON',
+                  action_scope: 'META_ONLY',
+                  new_rank_math_title: 'Top Robot Hút Bụi Lau Nhà Tốt Nhất 2026 | iHome Store',
+                  new_rank_math_description:
+                    'Khám phá top robot hút bụi lau nhà tốt nhất 2026: lực hút mạnh, tự giặt giẻ thông minh và bảo hành chính hãng tại iHome Store.',
+                  suggested_faq_html: null,
+                  content_recommendations: [],
+                  confidence_score: 88,
+                }) + '\n```',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+
+    const result = await analyzeUrlWithAi(mockEnv, {
+      snapshot,
+      issueType: 'LOW_CTR',
+      gscMetrics: { clicks: 10, impressions: 1000, ctr: 0.01, position: 3.1, prevClicks: 12 },
+      topQueries: [],
+    })
+    expect(result.proposal.confidence_score).toBe(88)
+  })
 })

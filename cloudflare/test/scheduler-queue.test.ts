@@ -209,4 +209,58 @@ describe('dispatchExecution & consumeZaloQueue', () => {
     }
     expect(g1Result).toEqual({ status: 'ACCEPTED', provider_message_id: 'msg-g1' })
   })
+
+  it('treats HTTP 200 Zalo API error payload (error !== 0) as retryable failure', async () => {
+    const { db, sqlite } = createTestD1()
+    const env = {
+      DB: db,
+      INTEGRATION_ENCRYPTION_KEY: 'enc-key-zalo-2',
+      ZALO_QUEUE: { send: vi.fn(async () => {}) },
+    } as unknown as CloudflareEnv
+
+    const encryptedZalo = await encryptCredentials(env, { accessToken: 'zalo-tok' })
+    sqlite.prepare(`
+      INSERT INTO automation_integrations (integration_type, name, status, config, encrypted_credentials, created_by)
+      VALUES ('ZALO', 'Zalo OA', 'CONNECTED', '{}', ?, 1)
+    `).run(encryptedZalo)
+
+    const now = new Date().toISOString()
+    sqlite.prepare(`
+      INSERT INTO automation_jobs (id, name, job_type, status, schedule_type, timezone, schedule_config, job_config, retry_limit, created_by, next_execution_at)
+      VALUES (1, 'Zalo Notify', 'ZALO_MESSAGING', 'ACTIVE', 'DAILY', 'Asia/Ho_Chi_Minh', '{}', '{"recipientGroupIds":["g1"],"messageText":"Hello"}', 0, 1, ?)
+    `).run(now)
+    sqlite.prepare(`
+      INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot)
+      VALUES (11, 'e-zalo-11', 1, 'PENDING', 'MANUAL', '{}')
+    `).run()
+    sqlite.prepare(`
+      INSERT INTO automation_execution_queue (execution_id, status, available_at, idempotency_key)
+      VALUES (11, 'PENDING', ?, 'e-zalo-11')
+    `).run(now)
+
+    await dispatchExecution(env, 11)
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: -216, message: 'Access token is invalid' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    const ack = vi.fn()
+    await consumeZaloQueue(
+      {
+        messages: [{ body: { executionId: 11, jobId: 1, groupId: 'g1', retryLimit: 0 }, attempts: 1, ack, retry: vi.fn() }],
+      },
+      env,
+    )
+
+    expect(ack).toHaveBeenCalledTimes(1)
+    const recipient = sqlite.prepare(`SELECT status, error_details FROM automation_zalo_recipient_results WHERE execution_id = 11`).get() as {
+      status: string
+      error_details: string
+    }
+    expect(recipient.status).toBe('FAILED')
+    expect(recipient.error_details).toContain('Access token is invalid')
+  })
 })

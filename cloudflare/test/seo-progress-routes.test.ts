@@ -198,6 +198,12 @@ describe('additional SEO routes coverage', () => {
     expect(rejected.status).toBe('SKIPPED')
     expect(rejected.currentStep).toBe('REJECTED_BY_USER')
 
+    const runAfterReject = sqlite.prepare('SELECT pending_approval_urls, skipped_urls FROM seo_optimization_runs WHERE id = 1').get() as {
+      pending_approval_urls: number
+      skipped_urls: number
+    }
+    expect(runAfterReject).toEqual({ pending_approval_urls: 0, skipped_urls: 1 })
+
     // Rejecting APPLIED task 11 must return 400
     const badReject = await app.fetch(new Request('http://localhost/api/automation/seo/tasks/11/reject', { method: 'POST' }), env)
     expect(badReject.status).toBe(400)

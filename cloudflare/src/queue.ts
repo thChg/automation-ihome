@@ -1,4 +1,6 @@
+import { decryptCredentials } from './integrations'
 import type { CloudflareEnv } from './types'
+import { sendZaloGroupTextMessage } from './zalo'
 
 interface ZaloQueueItem {
   executionId: number
@@ -162,21 +164,11 @@ async function sendToGroup(env: CloudflareEnv, item: ZaloQueueItem): Promise<voi
     WHERE integration_type = 'ZALO' AND status = 'CONNECTED' LIMIT 1
   `).first<{ encrypted_credentials: string | null }>()
   if (!credentials?.encrypted_credentials) throw new Error('Zalo integration is not connected')
-  const { decryptCredentials } = await import('./integrations')
   const token = await decryptCredentials<ZaloCredentials>(env, credentials.encrypted_credentials)
 
-  const response = await fetch('https://openapi.zalo.me/v3.0/oa/group/message', {
-    method: 'POST',
-    headers: { access_token: token.accessToken, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      recipient: { group_id: item.groupId },
-      message: { text: config.messageText },
-    }),
-    signal: AbortSignal.timeout(30_000),
-  })
-  const result = await response.json() as { data?: { message_id?: string }; message_id?: string; message?: string }
-  if (!response.ok) throw new Error(result.message || `Zalo send failed with status ${response.status}`)
-  const messageId = result.data?.message_id || result.message_id || null
+  const sendResult = await sendZaloGroupTextMessage(token.accessToken, item.groupId, config.messageText, 30_000)
+  if (!sendResult.ok) throw new Error(sendResult.errorMessage || `Zalo send failed with status ${sendResult.status}`)
+  const messageId = sendResult.messageId
   await env.DB.prepare(`
     UPDATE automation_zalo_recipient_results
     SET status = 'ACCEPTED', provider_message_id = ?, error_details = NULL, completed_at = ?, updated_at = ?

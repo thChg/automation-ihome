@@ -17,6 +17,8 @@ import {
   Textarea,
 } from '../../components/ui'
 import { cn } from '../../lib/utils'
+import { SEO_DESC_MAX, SEO_TITLE_MAX, validateSeoMetaDraft } from './seo-validation'
+import { SeoMetaReadonlyField } from './SeoMetaReadonlyField'
 
 interface SeoDiffModalProps {
   task: SeoUrlTask
@@ -47,10 +49,7 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
     !isProduct && !hasFlatsome && Boolean(proposal?.suggested_faq_html) && !hasExistingFaq ? 'append' : 'none',
   )
 
-  const titleHasAmp = seoTitle.includes('&')
-  const descHasAmp = seoDescription.includes('&')
-  const titleValid = seoTitle.length >= 35 && seoTitle.length <= 60 && !titleHasAmp
-  const descValid = seoDescription.length >= 120 && seoDescription.length <= 155 && !descHasAmp
+  const { titleHasAmp, descHasAmp, titleValid, descValid } = validateSeoMetaDraft(seoTitle, seoDescription)
   const canEditFaq = !isProduct && !hasFlatsome && Boolean(faqHtml.trim())
 
   const wpOrigin = (() => {
@@ -120,30 +119,14 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Trước tối ưu (WordPress hiện tại)
               </h3>
-              <div className="space-y-1">
-                <Label className="text-muted-foreground">Post Title (H1 — giữ nguyên)</Label>
-                <p className="rounded-md bg-card px-3 py-2 text-xs text-foreground border border-border">
-                  {before?.title || '—'}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-muted-foreground">Primary Focus Keyword</Label>
-                <p className="rounded-md bg-card px-3 py-2 font-mono text-xs text-foreground border border-border">
-                  {before?.rankMath?.focusKeyword || '(Chưa thiết lập)'}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-muted-foreground">Rank Math SEO Title</Label>
-                <p className="rounded-md bg-card px-3 py-2 text-xs text-foreground border border-border">
-                  {before?.rankMath?.seoTitle || '(Dùng mặc định)'}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-muted-foreground">Rank Math Meta Description</Label>
-                <p className="rounded-md bg-card px-3 py-2 text-xs leading-relaxed text-foreground border border-border">
-                  {before?.rankMath?.description || '(Chưa thiết lập)'}
-                </p>
-              </div>
+              <SeoMetaReadonlyField label="Post Title (H1 — giữ nguyên)" value={before?.title || '—'} />
+              <SeoMetaReadonlyField label="Primary Focus Keyword" value={before?.rankMath?.focusKeyword || '(Chưa thiết lập)'} mono />
+              <SeoMetaReadonlyField label="Rank Math SEO Title" value={before?.rankMath?.seoTitle || '(Dùng mặc định)'} />
+              <SeoMetaReadonlyField
+                label="Rank Math Meta Description"
+                value={before?.rankMath?.description || '(Chưa thiết lập)'}
+                relaxed
+              />
             </div>
 
             {/* After column */}
@@ -156,7 +139,7 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
                 <div className="flex items-center justify-between gap-2">
                   <Label htmlFor="diff-seo-title">SEO Title mới</Label>
                   <span className={cn('text-xs font-medium tabular-nums', titleValid ? 'text-primary' : 'text-destructive')}>
-                    {seoTitle.length}/60{titleHasAmp ? ' · Cấm &' : ''}
+                    {seoTitle.length}/{SEO_TITLE_MAX}{titleHasAmp ? ' · Cấm &' : ''}
                   </span>
                 </div>
                 <Input
@@ -171,7 +154,7 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
                 <div className="flex items-center justify-between gap-2">
                   <Label htmlFor="diff-seo-desc">Meta Description mới</Label>
                   <span className={cn('text-xs font-medium tabular-nums', descValid ? 'text-primary' : 'text-destructive')}>
-                    {seoDescription.length}/155{descHasAmp ? ' · CẤM dấu &' : ''}
+                    {seoDescription.length}/{SEO_DESC_MAX}{descHasAmp ? ' · CẤM dấu &' : ''}
                   </span>
                 </div>
                 <Textarea

@@ -26,12 +26,8 @@ export function asRecord(value: unknown): JsonRecord {
   return value as JsonRecord
 }
 
+export { encodeBase64Url } from './integrations'
+
 export function parseDbJson<T>(value: string): T {
   return JSON.parse(value) as T
-}
-
-export function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
