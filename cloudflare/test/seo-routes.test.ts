@@ -46,6 +46,21 @@ describe('SEO routes (Phase 1)', () => {
     expect(body2.jobId).toBe(body1.jobId)
   })
 
+  it('concurrent GET /config and GET /overview on an empty DB only provision a single SEO_GSC_OPTIMIZATION job', async () => {
+    const { db, sqlite } = createTestD1()
+    const { app, env } = buildTestApp(db)
+
+    const [cfgRes, ovRes] = await Promise.all([
+      app.fetch(new Request('http://localhost/api/automation/seo/config'), env),
+      app.fetch(new Request('http://localhost/api/automation/seo/overview?days=28'), env),
+    ])
+    expect(cfgRes.status).toBe(200)
+    expect(ovRes.status).toBe(200)
+
+    const countRow = sqlite.prepare(`SELECT COUNT(*) AS cnt FROM automation_jobs WHERE job_type = 'SEO_GSC_OPTIMIZATION'`).get() as { cnt: number }
+    expect(countRow.cnt).toBe(1)
+  })
+
   it('PATCH /config persists dryRun directly to primary job_config and clamps maxUrlsPerRun <= 20', async () => {
     const { db } = createTestD1()
     const { app, env } = buildTestApp(db)
