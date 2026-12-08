@@ -1,0 +1,19 @@
+{
+  "name": "ihome-automation",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix cloudflare run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "lint": "npm --prefix frontend run lint",
+    "typecheck": "npm --prefix cloudflare run typecheck",
+    "test:backend": "npm --prefix cloudflare test",
+    "test:frontend": "node --test frontend/test/*.test.ts",
+    "test:map": "node --test scripts/gen-repo-map.test.mjs",
+    "test": "npm run test:backend && npm run test:frontend && npm run test:map && npm run map:check",
+    "map": "node scripts/gen-repo-map.mjs",
+    "map:check": "node scripts/gen-repo-map.mjs --check",
+    "d1:local": "npm --prefix cloudflare run d1:local && npm --prefix cloudflare run d1:local:0002",
+    "deploy": "npm --prefix cloudflare run deploy"
+  }
+}
