@@ -13,6 +13,25 @@ export type SeoTaskStatus =
   | 'SKIPPED'
   | 'FAILED'
 export type SeoImpactStatus = 'IMPROVED' | 'NO_CHANGE' | 'DECLINED'
+export type SeoRunStepKey = 'INIT' | 'SYNC_GSC' | 'AUX_SYNC' | 'PROCESS_URLS' | 'FINALIZE'
+export type SeoRunStepStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'SKIPPED' | 'FAILED'
+
+export interface SeoRunStepItem {
+  key: SeoRunStepKey
+  label: string
+  status: SeoRunStepStatus
+  startedAt: string | null
+  finishedAt: string | null
+  summary: string | null
+}
+
+export interface SeoRunGscPeriod {
+  currentStart: string
+  currentEnd: string
+  prevStart: string
+  prevEnd: string
+  anchoredToLatestData?: boolean
+}
 
 export interface SeoJobConfig {
   siteUrl: string
@@ -59,7 +78,7 @@ export interface SeoOptimizationRun {
   siteUrl: string
   mode: SeoRunMode
   dryRun: number
-  status: 'RUNNING' | 'COMPLETED' | 'PARTIAL_FAILED' | 'FAILED'
+  status: 'RUNNING' | 'COMPLETED' | 'PARTIAL_FAILED' | 'FAILED' | 'CANCELLED'
   totalUrls: number
   processedUrls: number
   appliedUrls: number
@@ -70,6 +89,12 @@ export interface SeoOptimizationRun {
   notifiedAt: string | null
   startedAt: string
   finishedAt: string | null
+  errorDetails?: string | null
+  currentStep?: SeoRunStepKey
+  currentStepLabel?: string
+  steps?: SeoRunStepItem[]
+  gscPeriod?: SeoRunGscPeriod | null
+  workflowEngineStatus?: string | null
 }
 
 export interface SeoOverviewResponse {
@@ -236,6 +261,8 @@ export const seoApi = {
   getOverview: (days = 28) => apiClient.get<SeoOverviewResponse>(`/automation/seo/overview?days=${days}`),
   listRuns: () => apiClient.get<SeoOptimizationRun[]>('/automation/seo/runs'),
   getRun: (id: number) => apiClient.get<SeoRunDetailResponse>(`/automation/seo/runs/${id}`),
+  cancelRun: (id: number) =>
+    apiClient.post<{ runId: number; status: 'CANCELLED'; terminatedEngine: boolean }>(`/automation/seo/runs/${id}/cancel`),
   getTaskLogs: (taskId: number) => apiClient.get<SeoTaskLog[]>(`/automation/seo/tasks/${taskId}/logs`),
   approveTask: (
     taskId: number,

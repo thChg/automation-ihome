@@ -516,6 +516,9 @@ export function AutomationIntegrationsPage() {
                         ))}
                       </SelectContent>
                     </Select>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      Khuyến nghị chọn Domain Property (dạng <code className="font-mono">sc-domain:...</code>) để lấy đủ dữ liệu toàn tên miền, tránh bị thiếu ngày do khác tiền tố http/https/www.
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-1.5">

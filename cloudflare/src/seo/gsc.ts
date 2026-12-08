@@ -50,13 +50,18 @@ function addUtcDays(date: Date, days: number): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + days))
 }
 
-export function computeGscPeriods(now = new Date()): {
+export function addIsoDays(isoDate: string, days: number): string {
+  const date = new Date(`${isoDate}T00:00:00.000Z`)
+  return formatUtcDate(addUtcDays(date, days))
+}
+
+export function computeGscPeriodsFromEndDate(endDateIso: string): {
   currentStart: string
   currentEnd: string
   prevStart: string
   prevEnd: string
 } {
-  const currentEndDate = addUtcDays(now, -3)
+  const currentEndDate = new Date(`${endDateIso}T00:00:00.000Z`)
   const currentStartDate = addUtcDays(currentEndDate, -27)
   const prevEndDate = addUtcDays(currentStartDate, -1)
   const prevStartDate = addUtcDays(prevEndDate, -27)
@@ -66,6 +71,16 @@ export function computeGscPeriods(now = new Date()): {
     prevStart: formatUtcDate(prevStartDate),
     prevEnd: formatUtcDate(prevEndDate),
   }
+}
+
+export function computeGscPeriods(now = new Date()): {
+  currentStart: string
+  currentEnd: string
+  prevStart: string
+  prevEnd: string
+} {
+  const currentEndDate = addUtcDays(now, -3)
+  return computeGscPeriodsFromEndDate(formatUtcDate(currentEndDate))
 }
 
 export async function listGscSites(accessToken: string): Promise<Array<{ siteUrl: string; permissionLevel: string }>> {

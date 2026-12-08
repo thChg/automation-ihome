@@ -13,7 +13,7 @@ export function PageHeader({ eyebrow, title, description, actions, className }: 
   return (
     <header
       className={cn(
-        'flex flex-col gap-4 border-b border-border pb-5 sm:flex-row sm:items-center sm:justify-between',
+        'flex flex-col gap-4 border-b border-border pb-5 lg:flex-row lg:items-center lg:justify-between',
         className,
       )}
     >

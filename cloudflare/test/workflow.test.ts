@@ -529,4 +529,114 @@ describe('executeSeoOptimizationRun (Phase 1 Dry-Run & SYNC_ONLY)', () => {
     const logCount = sqlite.prepare('SELECT COUNT(*) AS cnt FROM seo_task_logs').get() as { cnt: number }
     expect(logCount.cnt).toBeLessThanOrEqual(6)
   })
+
+  it('re-anchors GSC periods to latest available daily date when nominal current period is empty and records step timeline', async () => {
+    const { db, sqlite } = createTestD1()
+    seedJobAndExecution(sqlite, {
+      siteUrl: 'sc-domain:ihomestore.vn',
+      mode: 'SYNC_AND_OPTIMIZE',
+      dryRun: true,
+      autoApplyMeta: false,
+      maxUrlsPerRun: 15,
+    })
+
+    const pageWindows: Array<{ start: string; end: string }> = []
+    const { step } = createFakeStep()
+    const env = { DB: db } as unknown as CloudflareEnv
+
+    await executeSeoOptimizationRun(env, { executionId: 10 }, step as never, {
+      now: () => new Date('2026-12-05T10:00:00Z'),
+      getGoogleToken: async () => 'tok',
+      fetchDailyMetrics: async (_tok, _site, start, end) => {
+        if (end >= '2026-12-01') {
+          return [
+            { date: '2026-10-16', clicks: 120, impressions: 6000, ctr: 0.02, position: 6.1 },
+            { date: '2026-10-17', clicks: 140, impressions: 5900, ctr: 0.023, position: 5.9 },
+          ]
+        }
+        return [
+          { date: start, clicks: 95, impressions: 5100, ctr: 0.018, position: 6.5 },
+          { date: '2026-10-17', clicks: 140, impressions: 5900, ctr: 0.023, position: 5.9 },
+        ]
+      },
+      fetchPageMetrics: async (_tok, _site, start, end) => {
+        pageWindows.push({ start, end })
+        if (end === '2026-10-17') {
+          return [{ url: 'https://ihomestore.vn/anchored/', clicks: 4, impressions: 800, ctr: 0.005, position: 2.2 }]
+        }
+        return []
+      },
+      fetchTopQueries: async () => [],
+      createWpAdapter: async () => ({
+        resolveAndFetchByUrl: async () => null,
+        resolvePostStatusById: async () => null,
+        updateSeoMeta: async () => {},
+        updatePostContent: async () => {},
+        analyzePostSeo: async () => ({ ok: true }),
+        purgePostCache: async () => {},
+      }),
+    })
+
+    expect(pageWindows[0]).toEqual({ start: '2026-09-20', end: '2026-10-17' })
+    expect(pageWindows[1]).toEqual({ start: '2026-08-23', end: '2026-09-19' })
+
+    const execRow = sqlite.prepare('SELECT output_summary FROM automation_executions WHERE id = 10').get() as { output_summary: string }
+    const summary = JSON.parse(execRow.output_summary) as {
+      progress: {
+        currentStep: string
+        gscPeriod: { currentStart: string; currentEnd: string; anchoredToLatestData: boolean }
+        steps: Array<{ key: string; status: string; summary: string | null }>
+      }
+    }
+    expect(summary.progress.currentStep).toBe('FINALIZE')
+    expect(summary.progress.gscPeriod.currentEnd).toBe('2026-10-17')
+    expect(summary.progress.gscPeriod.anchoredToLatestData).toBe(true)
+    expect(summary.progress.steps.find((s) => s.key === 'SYNC_GSC')?.status).toBe('COMPLETED')
+    expect(summary.progress.steps.find((s) => s.key === 'FINALIZE')?.status).toBe('COMPLETED')
+  })
+
+  it('fails fast during preflight-wordpress when WordPress is not connected instead of retrying every URL', async () => {
+    const { db, sqlite } = createTestD1()
+    seedJobAndExecution(sqlite, {
+      siteUrl: 'sc-domain:ihomestore.vn',
+      mode: 'SYNC_AND_OPTIMIZE',
+      dryRun: true,
+      autoApplyMeta: false,
+      maxUrlsPerRun: 15,
+    })
+
+    const { step, stepNames } = createFakeStep()
+    const env = { DB: db } as unknown as CloudflareEnv
+
+    await expect(
+      executeSeoOptimizationRun(env, { executionId: 10 }, step as never, {
+        now: () => new Date('2026-12-05T10:00:00Z'),
+        getGoogleToken: async () => 'tok',
+        fetchDailyMetrics: async () => [
+          { date: '2026-12-01', clicks: 100, impressions: 2000, ctr: 0.05, position: 5.5 },
+        ],
+        fetchPageMetrics: async (_tok, _site, start) => {
+          if (start >= '2026-11-01') {
+            return [
+              { url: 'https://ihomestore.vn/a/', clicks: 2, impressions: 600, ctr: 0.003, position: 2.5 },
+              { url: 'https://ihomestore.vn/b/', clicks: 3, impressions: 700, ctr: 0.004, position: 3.0 },
+            ]
+          }
+          return []
+        },
+        createWpAdapter: async () => {
+          throw new Error('WordPress integration is not connected')
+        },
+      }),
+    ).rejects.toThrow('Chưa kết nối WordPress')
+
+    expect(stepNames).toContain('preflight-wordpress')
+    expect(stepNames.some((s) => s.startsWith('fetch-wp-'))).toBe(false)
+
+    const run = sqlite.prepare('SELECT status FROM seo_optimization_runs LIMIT 1').get() as { status: string }
+    expect(run.status).toBe('FAILED')
+    const tasks = sqlite.prepare('SELECT status, current_step FROM seo_url_tasks').all() as Array<{ status: string; current_step: string }>
+    expect(tasks).toHaveLength(2)
+    expect(tasks.every((t) => t.status === 'SKIPPED' && t.current_step === 'SKIPPED_NO_WP')).toBe(true)
+  })
 })

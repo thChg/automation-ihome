@@ -194,13 +194,39 @@ async function syncRankMathSeoMeta(
   const seoTitle = article.seoTitle.trim().slice(0, 65)
 
   try {
-    const response = await fetch(`${origin}/wp-json/mcp/mcp-adapter-default-server`, {
+    const endpoint = `${origin}/wp-json/mcp/mcp-adapter-default-server`
+    const initRes = await fetch(endpoint, {
       method: 'POST',
       headers: {
         authorization,
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
       },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: `init-seo-${postId}`,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'ihome-automation', version: '1.0.0' },
+        },
+      }),
+      signal: AbortSignal.timeout(20_000),
+    })
+    const sessionId = initRes.headers.get('mcp-session-id')
+    const callHeaders: Record<string, string> = {
+      authorization,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    }
+    if (sessionId) {
+      callHeaders['Mcp-Session-Id'] = sessionId
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: callHeaders,
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: `seo-${postId}`,

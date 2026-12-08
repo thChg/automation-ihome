@@ -8,7 +8,14 @@ import { calculateNextExecution } from '../schedule'
 import type { CloudflareEnv, JsonRecord } from '../types'
 import { computeGscPeriods } from './gsc'
 import { applyTaskToWordPress, GuardrailViolationError, rollbackHistoryRecord } from './apply'
-import { DEFAULT_SEO_JOB_CONFIG, parseSeoJobConfig, type SeoJobConfig, type SeoRunMode } from './types'
+import { enrichLiveRunProgress, extractRunProgress, markActiveRunStepCancelled } from './progress'
+import {
+  createInitialRunProgress,
+  DEFAULT_SEO_JOB_CONFIG,
+  parseSeoJobConfig,
+  type SeoJobConfig,
+  type SeoRunMode,
+} from './types'
 import { createWordPressSeoAdapter } from './wp-adapter'
 
 export const STALE_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000
@@ -151,6 +158,44 @@ function addDaysToIsoDate(isoDate: string, days: number): string {
   return `${yyyy}-${mm}-${dd}`
 }
 
+function formatRunWithProgress(
+  row: Record<string, unknown>,
+  liveTasks?: JsonRecord[],
+): JsonRecord {
+  const { exec_output_summary: rawOutputSummary, exec_error_details: rawErrorDetails, ...runOnly } = row
+  const serialized = serializeRow<JsonRecord>(runOnly)
+  const errorDetails = typeof rawErrorDetails === 'string' && rawErrorDetails.trim().length > 0
+    ? rawErrorDetails
+    : null
+
+  let progress = extractRunProgress(rawOutputSummary, {
+    status: String(serialized.status || ''),
+    mode: String(serialized.mode || 'SYNC_AND_OPTIMIZE'),
+    totalUrls: Number(serialized.totalUrls || 0),
+    processedUrls: Number(serialized.processedUrls || 0),
+    appliedUrls: Number(serialized.appliedUrls || 0),
+    pendingApprovalUrls: Number(serialized.pendingApprovalUrls || 0),
+    failedUrls: Number(serialized.failedUrls || 0),
+    notifiedAt: typeof serialized.notifiedAt === 'string' ? serialized.notifiedAt : null,
+    startedAt: String(serialized.startedAt || ''),
+    finishedAt: typeof serialized.finishedAt === 'string' ? serialized.finishedAt : null,
+    errorDetails,
+  })
+
+  if (liveTasks && serialized.status === 'RUNNING') {
+    progress = enrichLiveRunProgress(progress, String(serialized.status), liveTasks)
+  }
+
+  return {
+    ...serialized,
+    errorDetails,
+    currentStep: progress.currentStep,
+    currentStepLabel: progress.currentStepLabel,
+    steps: progress.steps,
+    gscPeriod: progress.gscPeriod ?? null,
+  }
+}
+
 export const seoRoutes = new Hono<AppEnv>()
 
 seoRoutes.get('/config', async (context) => {
@@ -226,12 +271,13 @@ seoRoutes.post('/runs', async (context) => {
   const effectiveConfig: SeoJobConfig = { ...jobConfig, siteUrl, mode }
 
   const timestamp = nowIso()
+  const initialProgress = createInitialRunProgress(timestamp, 'Đang chờ Cloudflare Workflow khởi chạy…')
   const executionIdStr = `manual-seo-${job.id}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
   const execRow = await context.env.DB.prepare(`
-    INSERT INTO automation_executions (execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at)
-    VALUES (?, ?, 'PENDING', 'MANUAL', ?, ?, ?)
+    INSERT INTO automation_executions (execution_id, job_id, status, trigger_type, input_snapshot, output_summary, created_at, updated_at)
+    VALUES (?, ?, 'PENDING', 'MANUAL', ?, ?, ?, ?)
     RETURNING id, execution_id
-  `).bind(executionIdStr, job.id, json(effectiveConfig), timestamp, timestamp).first<{ id: number; execution_id: string }>()
+  `).bind(executionIdStr, job.id, json(effectiveConfig), json({ progress: initialProgress }), timestamp, timestamp).first<{ id: number; execution_id: string }>()
   if (!execRow) throw new Error('Failed to create execution record')
 
   const runRow = await context.env.DB.prepare(`
@@ -337,7 +383,11 @@ seoRoutes.get('/overview', async (context) => {
       WHERE is_rolled_back = 0 AND impact_evaluated_at IS NOT NULL
     `).first<{ evaluated: number; improved: number; declined: number; no_change: number }>(),
     context.env.DB.prepare(`
-      SELECT * FROM seo_optimization_runs ORDER BY id DESC LIMIT 1
+      SELECT r.*, e.output_summary AS exec_output_summary, e.error_details AS exec_error_details
+      FROM seo_optimization_runs r
+      LEFT JOIN automation_executions e ON e.id = r.execution_id
+      ORDER BY r.id DESC
+      LIMIT 1
     `).first<Record<string, unknown>>(),
   ])
 
@@ -365,7 +415,7 @@ seoRoutes.get('/overview', async (context) => {
       declined: Number(impactCounts?.declined || 0),
       noChange: Number(impactCounts?.no_change || 0),
     },
-    latestRun: latestRun ? serializeRow(latestRun) : null,
+    latestRun: latestRun ? formatRunWithProgress(latestRun) : null,
     dailySeries: dailyRows.results.map((r) => ({
       date: r.metric_date,
       clicks: r.clicks,
@@ -379,24 +429,32 @@ seoRoutes.get('/overview', async (context) => {
 
 seoRoutes.get('/runs', async (context) => {
   const rows = await context.env.DB.prepare(`
-    SELECT * FROM seo_optimization_runs ORDER BY id DESC LIMIT 20
+    SELECT r.*, e.output_summary AS exec_output_summary, e.error_details AS exec_error_details
+    FROM seo_optimization_runs r
+    LEFT JOIN automation_executions e ON e.id = r.execution_id
+    ORDER BY r.id DESC
+    LIMIT 20
   `).all<Record<string, unknown>>()
-  return context.json(serializeRows(rows.results))
+  return context.json(rows.results.map((row) => formatRunWithProgress(row)))
 })
 
 seoRoutes.get('/runs/:id', async (context) => {
   const id = parseId(context.req.param('id'))
   if (!id) throw new HTTPException(400, { message: 'Invalid run id' })
-  const run = await context.env.DB.prepare('SELECT * FROM seo_optimization_runs WHERE id = ?')
-    .bind(id).first<Record<string, unknown>>()
+  const run = await context.env.DB.prepare(`
+    SELECT r.*, e.output_summary AS exec_output_summary, e.error_details AS exec_error_details
+    FROM seo_optimization_runs r
+    LEFT JOIN automation_executions e ON e.id = r.execution_id
+    WHERE r.id = ?
+  `).bind(id).first<Record<string, unknown>>()
   if (!run) throw new HTTPException(404, { message: 'SEO run not found' })
   const tasks = await context.env.DB.prepare(`
     SELECT * FROM seo_url_tasks WHERE run_id = ? ORDER BY id ASC
   `).bind(id).all<Record<string, unknown>>()
-  const serializedRun = serializeRow<JsonRecord>(run)
   const serializedTasks = serializeRows<JsonRecord>(tasks.results)
+  const formattedRun = formatRunWithProgress(run, serializedTasks)
 
-  if (serializedRun.status === 'RUNNING') {
+  if (formattedRun.status === 'RUNNING') {
     let processedUrls = 0
     let appliedUrls = 0
     let pendingApprovalUrls = 0
@@ -413,18 +471,123 @@ seoRoutes.get('/runs/:id', async (context) => {
       const usage = task.tokenUsageJson as { totalTokens?: number } | null
       totalTokens += Number(usage?.totalTokens || 0)
     }
-    serializedRun.totalUrls = serializedTasks.length || serializedRun.totalUrls
-    serializedRun.processedUrls = processedUrls
-    serializedRun.appliedUrls = appliedUrls
-    serializedRun.pendingApprovalUrls = pendingApprovalUrls
-    serializedRun.skippedUrls = skippedUrls
-    serializedRun.failedUrls = failedUrls
-    serializedRun.totalTokens = totalTokens
+    formattedRun.totalUrls = serializedTasks.length || formattedRun.totalUrls
+    formattedRun.processedUrls = processedUrls
+    formattedRun.appliedUrls = appliedUrls
+    formattedRun.pendingApprovalUrls = pendingApprovalUrls
+    formattedRun.skippedUrls = skippedUrls
+    formattedRun.failedUrls = failedUrls
+    formattedRun.totalTokens = totalTokens
+
+    const instanceId = typeof formattedRun.workflowInstanceId === 'string' ? formattedRun.workflowInstanceId : ''
+    if (instanceId && context.env.SEO_OPT_WORKFLOW && typeof context.env.SEO_OPT_WORKFLOW.get === 'function') {
+      try {
+        const instance = await context.env.SEO_OPT_WORKFLOW.get(instanceId)
+        const wfStatus = await instance.status()
+        formattedRun.workflowEngineStatus = wfStatus.status
+      } catch {
+        formattedRun.workflowEngineStatus = null
+      }
+    }
   }
 
   return context.json({
-    ...serializedRun,
+    ...formattedRun,
     tasks: serializedTasks,
+  })
+})
+
+seoRoutes.post('/runs/:id/cancel', async (context) => {
+  const id = parseId(context.req.param('id'))
+  if (!id) throw new HTTPException(400, { message: 'Invalid run id' })
+
+  const run = await context.env.DB.prepare(`
+    SELECT id, execution_id, workflow_instance_id, status
+    FROM seo_optimization_runs
+    WHERE id = ?
+  `).bind(id).first<{
+    id: number
+    execution_id: number
+    workflow_instance_id: string | null
+    status: string
+  }>()
+  if (!run) throw new HTTPException(404, { message: 'SEO run not found' })
+  if (run.status !== 'RUNNING') {
+    throw new HTTPException(409, { message: `Đợt chạy SEO #${id} đã kết thúc (${run.status}), không thể dừng.` })
+  }
+
+  let terminatedEngine = false
+  if (run.workflow_instance_id && context.env.SEO_OPT_WORKFLOW && typeof context.env.SEO_OPT_WORKFLOW.get === 'function') {
+    try {
+      const instance = await context.env.SEO_OPT_WORKFLOW.get(run.workflow_instance_id)
+      if (typeof instance.terminate === 'function') {
+        await instance.terminate()
+        terminatedEngine = true
+      }
+    } catch {
+      // Best-effort termination; D1 cancellation below guarantees workflow exits cleanly
+    }
+  }
+
+  const ts = nowIso()
+  const cancelReason = 'Đợt chạy đã bị dừng bởi người dùng'
+
+  await context.env.DB.prepare(`
+    UPDATE seo_url_tasks
+    SET status = 'SKIPPED', current_step = 'CANCELLED_BY_USER', error_message = ?, updated_at = ?
+    WHERE run_id = ? AND status IN ('QUEUED', 'RUNNING')
+  `).bind('Đã dừng bởi người dùng', ts, id).run()
+
+  const taskRows = await context.env.DB.prepare(`
+    SELECT status, token_usage_json FROM seo_url_tasks WHERE run_id = ?
+  `).bind(id).all<{ status: string; token_usage_json: string | null }>()
+
+  let processed = 0
+  let applied = 0
+  let pendingApproval = 0
+  let skipped = 0
+  let failed = 0
+  let totalTokens = 0
+  for (const row of taskRows.results) {
+    if (row.status !== 'QUEUED' && row.status !== 'RUNNING') processed += 1
+    if (row.status === 'APPLIED') applied += 1
+    if (row.status === 'PENDING_APPROVAL' || row.status === 'NEEDS_REVIEW' || row.status === 'DRY_RUN_READY') pendingApproval += 1
+    if (row.status === 'SKIPPED') skipped += 1
+    if (row.status === 'FAILED') failed += 1
+    if (row.token_usage_json) {
+      try {
+        const usage = JSON.parse(row.token_usage_json) as { totalTokens?: number }
+        totalTokens += Number(usage.totalTokens || 0)
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  await markActiveRunStepCancelled(context.env.DB, run.execution_id, cancelReason)
+
+  await context.env.DB.batch([
+    context.env.DB.prepare(`
+      UPDATE seo_optimization_runs
+      SET status = 'CANCELLED', total_urls = ?, processed_urls = ?, applied_urls = ?,
+          pending_approval_urls = ?, skipped_urls = ?, failed_urls = ?,
+          total_tokens = ?, finished_at = ?
+      WHERE id = ?
+    `).bind(taskRows.results.length, processed, applied, pendingApproval, skipped, failed, totalTokens, ts, id),
+    context.env.DB.prepare(`
+      UPDATE automation_executions
+      SET status = 'FAILED', completed_at = ?, error_details = ?, updated_at = ?
+      WHERE id = ?
+    `).bind(ts, cancelReason, ts, run.execution_id),
+    context.env.DB.prepare(`
+      UPDATE automation_execution_queue SET status = 'FAILED', updated_at = ? WHERE execution_id = ?
+    `).bind(ts, run.execution_id),
+  ])
+
+  return context.json({
+    runId: id,
+    status: 'CANCELLED',
+    terminatedEngine,
   })
 })
 
