@@ -8,7 +8,8 @@ import { calculateNextExecution } from '../schedule'
 import type { CloudflareEnv, JsonRecord } from '../types'
 import { computeGscPeriods } from './gsc'
 import { applyTaskToWordPress, GuardrailViolationError, rollbackHistoryRecord } from './apply'
-import { enrichLiveRunProgress, extractRunProgress, markActiveRunStepCancelled } from './progress'
+import { enrichLiveRunProgress, extractRunProgress, markActiveRunStepCancelled, summarizeRunTaskRows } from './progress'
+import { findActiveSeoRun, STALE_RUN_TIMEOUT_MS } from './run-lock'
 import {
   createInitialRunProgress,
   DEFAULT_SEO_JOB_CONFIG,
@@ -18,7 +19,7 @@ import {
 } from './types'
 import { createWordPressSeoAdapter } from './wp-adapter'
 
-export const STALE_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000
+export { STALE_RUN_TIMEOUT_MS }
 
 export interface PrimarySeoJobRow {
   id: number
@@ -118,45 +119,6 @@ function formatPrimaryConfigResponse(row: PrimarySeoJobRow) {
     config: parseSeoJobConfig(JSON.parse(row.job_config)),
     updatedAt: row.updated_at,
   }
-}
-
-export async function findActiveSeoRun(env: CloudflareEnv): Promise<{ id: number; started_at: string } | null> {
-  const cutoffIso = new Date(Date.now() - STALE_RUN_TIMEOUT_MS).toISOString()
-  const staleRuns = await env.DB.prepare(`
-    SELECT id, execution_id FROM seo_optimization_runs
-    WHERE status = 'RUNNING' AND started_at < ?
-  `).bind(cutoffIso).all<{ id: number; execution_id: number }>()
-
-  if (staleRuns.results.length > 0) {
-    const ts = nowIso()
-    await env.DB.batch(
-      staleRuns.results.flatMap((row) => [
-        env.DB.prepare(`UPDATE seo_optimization_runs SET status = 'FAILED', finished_at = ? WHERE id = ?`).bind(ts, row.id),
-        env.DB.prepare(`
-          UPDATE seo_url_tasks
-          SET status = 'FAILED', current_step = 'FAILED_STALE_RUN', error_message = 'Đợt chạy bị timeout quá 2 giờ', updated_at = ?
-          WHERE run_id = ? AND status IN ('QUEUED', 'RUNNING')
-        `).bind(ts, row.id),
-        env.DB.prepare(`
-          UPDATE automation_executions
-          SET status = 'FAILED', completed_at = ?, error_details = 'SEO optimization run expired (>2h)', updated_at = ?
-          WHERE id = ? AND status IN ('PENDING', 'RUNNING')
-        `).bind(ts, ts, row.execution_id),
-        env.DB.prepare(`
-          UPDATE automation_execution_queue
-          SET status = 'FAILED', updated_at = ?
-          WHERE execution_id = ? AND status IN ('PENDING', 'RUNNING')
-        `).bind(ts, row.execution_id),
-      ]),
-    )
-  }
-
-  return env.DB.prepare(`
-    SELECT id, started_at FROM seo_optimization_runs
-    WHERE status = 'RUNNING'
-    ORDER BY id DESC
-    LIMIT 1
-  `).first<{ id: number; started_at: string }>()
 }
 
 function addDaysToIsoDate(isoDate: string, days: number): string {
@@ -263,7 +225,7 @@ seoRoutes.patch('/config', async (context) => {
 
 seoRoutes.post('/runs', async (context) => {
   const job = await ensurePrimarySeoJob(context.env, context.get('user').id)
-  const activeRun = await findActiveSeoRun(context.env)
+  const activeRun = await findActiveSeoRun(context.env.DB)
   if (activeRun) {
     throw new HTTPException(409, { message: `Đợt chạy SEO #${activeRun.id} đang hoạt động. Vui lòng đợi hoàn tất.` })
   }
@@ -465,29 +427,14 @@ seoRoutes.get('/runs/:id', async (context) => {
   const formattedRun = formatRunWithProgress(run, serializedTasks)
 
   if (formattedRun.status === 'RUNNING') {
-    let processedUrls = 0
-    let appliedUrls = 0
-    let pendingApprovalUrls = 0
-    let skippedUrls = 0
-    let failedUrls = 0
-    let totalTokens = 0
-    for (const task of serializedTasks) {
-      const st = String(task.status || '')
-      if (st !== 'QUEUED' && st !== 'RUNNING') processedUrls += 1
-      if (st === 'APPLIED') appliedUrls += 1
-      if (st === 'PENDING_APPROVAL' || st === 'NEEDS_REVIEW' || st === 'DRY_RUN_READY') pendingApprovalUrls += 1
-      if (st === 'SKIPPED') skippedUrls += 1
-      if (st === 'FAILED') failedUrls += 1
-      const usage = task.tokenUsageJson as { totalTokens?: number } | null
-      totalTokens += Number(usage?.totalTokens || 0)
-    }
-    formattedRun.totalUrls = serializedTasks.length || formattedRun.totalUrls
-    formattedRun.processedUrls = processedUrls
-    formattedRun.appliedUrls = appliedUrls
-    formattedRun.pendingApprovalUrls = pendingApprovalUrls
-    formattedRun.skippedUrls = skippedUrls
-    formattedRun.failedUrls = failedUrls
-    formattedRun.totalTokens = totalTokens
+    const summary = summarizeRunTaskRows(serializedTasks)
+    formattedRun.totalUrls = summary.totalUrls || formattedRun.totalUrls
+    formattedRun.processedUrls = summary.processed
+    formattedRun.appliedUrls = summary.applied
+    formattedRun.pendingApprovalUrls = summary.pendingApproval
+    formattedRun.skippedUrls = summary.skipped
+    formattedRun.failedUrls = summary.failed
+    formattedRun.totalTokens = summary.totalTokens
 
     const instanceId = typeof formattedRun.workflowInstanceId === 'string' ? formattedRun.workflowInstanceId : ''
     if (instanceId && context.env.SEO_OPT_WORKFLOW && typeof context.env.SEO_OPT_WORKFLOW.get === 'function') {
@@ -552,27 +499,7 @@ seoRoutes.post('/runs/:id/cancel', async (context) => {
     SELECT status, token_usage_json FROM seo_url_tasks WHERE run_id = ?
   `).bind(id).all<{ status: string; token_usage_json: string | null }>()
 
-  let processed = 0
-  let applied = 0
-  let pendingApproval = 0
-  let skipped = 0
-  let failed = 0
-  let totalTokens = 0
-  for (const row of taskRows.results) {
-    if (row.status !== 'QUEUED' && row.status !== 'RUNNING') processed += 1
-    if (row.status === 'APPLIED') applied += 1
-    if (row.status === 'PENDING_APPROVAL' || row.status === 'NEEDS_REVIEW' || row.status === 'DRY_RUN_READY') pendingApproval += 1
-    if (row.status === 'SKIPPED') skipped += 1
-    if (row.status === 'FAILED') failed += 1
-    if (row.token_usage_json) {
-      try {
-        const usage = JSON.parse(row.token_usage_json) as { totalTokens?: number }
-        totalTokens += Number(usage.totalTokens || 0)
-      } catch {
-        // ignore
-      }
-    }
-  }
+  const summary = summarizeRunTaskRows(taskRows.results)
 
   await markActiveRunStepCancelled(context.env.DB, run.execution_id, cancelReason)
 
@@ -583,7 +510,17 @@ seoRoutes.post('/runs/:id/cancel', async (context) => {
           pending_approval_urls = ?, skipped_urls = ?, failed_urls = ?,
           total_tokens = ?, finished_at = ?
       WHERE id = ?
-    `).bind(taskRows.results.length, processed, applied, pendingApproval, skipped, failed, totalTokens, ts, id),
+    `).bind(
+      summary.totalUrls,
+      summary.processed,
+      summary.applied,
+      summary.pendingApproval,
+      summary.skipped,
+      summary.failed,
+      summary.totalTokens,
+      ts,
+      id,
+    ),
     context.env.DB.prepare(`
       UPDATE automation_executions
       SET status = 'FAILED', completed_at = ?, error_details = ?, updated_at = ?
@@ -671,7 +608,7 @@ seoRoutes.post('/tasks/:id/retry', async (context) => {
     throw new HTTPException(400, { message: 'Chỉ có thể chạy lại các URL đang ở trạng thái FAILED' })
   }
 
-  const activeRun = await findActiveSeoRun(context.env)
+  const activeRun = await findActiveSeoRun(context.env.DB)
   if (activeRun) {
     throw new HTTPException(409, { message: `Đợt chạy SEO #${activeRun.id} đang hoạt động. Vui lòng đợi hoàn tất.` })
   }
