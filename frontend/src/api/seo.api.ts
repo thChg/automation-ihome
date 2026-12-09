@@ -1,5 +1,6 @@
 import { apiClient } from './client'
 
+export type SeoPostType = 'post' | 'product' | 'page'
 export type SeoRunMode = 'SYNC_ONLY' | 'SYNC_AND_OPTIMIZE'
 export type SeoIssueType = 'LOW_CTR' | 'QUICK_WIN' | 'DECAY'
 export type SeoActionScope = 'META_ONLY' | 'META_AND_FAQ'
@@ -33,7 +34,64 @@ export interface SeoRunGscPeriod {
   anchoredToLatestData?: boolean
 }
 
+export interface SeoBrandProfile {
+  brandName: string
+  domain: string
+  businessDescription: string
+  language: string
+  allowedHotlines: string[]
+  enabledPostTypes: SeoPostType[]
+  excludedUrlPrefixes: string[]
+  slugPrefix: string
+  mcpNamespace: string
+  customPromptNotes?: string
+}
+
+export interface SeoSite {
+  id: number
+  slug: string
+  name: string
+  gscSiteUrl: string
+  wpSiteUrl: string
+  wpUsername: string
+  wpStatus: 'CONNECTED' | 'DISCONNECTED'
+  brandProfile: SeoBrandProfile
+  isDefault: boolean
+  status: 'ACTIVE' | 'ARCHIVED'
+  createdAt: string
+  updatedAt: string
+  pendingReviewCount?: number
+  activeRunId?: number | null
+  nextExecutionAt?: string | null
+}
+
+export interface CreateSeoSitePayload {
+  name: string
+  slug?: string
+  gscSiteUrl?: string
+  wpSiteUrl?: string
+  brandProfile?: Partial<SeoBrandProfile>
+  isDefault?: boolean
+}
+
+export interface UpdateSeoSitePayload {
+  name?: string
+  slug?: string
+  gscSiteUrl?: string
+  wpSiteUrl?: string
+  brandProfile?: Partial<SeoBrandProfile>
+  isDefault?: boolean
+  status?: 'ACTIVE' | 'ARCHIVED'
+}
+
+export interface SaveSiteWordPressPayload {
+  siteUrl: string
+  username: string
+  applicationPassword: string
+}
+
 export interface SeoJobConfig {
+  siteId?: number
   siteUrl: string
   mode: SeoRunMode
   dryRun: boolean
@@ -50,6 +108,7 @@ export interface SeoJobConfig {
 }
 
 export interface SeoConfigResponse {
+  siteId?: number
   jobId: number
   name: string
   status: 'ACTIVE' | 'DISABLED'
@@ -75,6 +134,7 @@ export interface SeoOptimizationRun {
   id: number
   executionId: number
   workflowInstanceId: string | null
+  siteId?: number | null
   siteUrl: string
   mode: SeoRunMode
   dryRun: number
@@ -98,6 +158,7 @@ export interface SeoOptimizationRun {
 }
 
 export interface SeoOverviewResponse {
+  siteId?: number
   siteUrl: string
   period: {
     currentStart: string
@@ -143,7 +204,7 @@ export interface SeoAiProposal {
 
 export interface SeoWpSnapshot {
   wpPostId: number
-  postType: 'post' | 'product'
+  postType: SeoPostType
   slug: string
   link: string
   status: string
@@ -169,9 +230,10 @@ export interface SeoWpSnapshot {
 export interface SeoUrlTask {
   id: number
   runId: number
+  siteId?: number | null
   url: string
   wpPostId: number | null
-  postType: 'post' | 'product' | null
+  postType: SeoPostType | null
   issueType: SeoIssueType
   actionScope: SeoActionScope | null
   hasExistingFaq: number
@@ -205,8 +267,9 @@ export interface SeoTaskLog {
 export interface SeoHistoryItem {
   id: number
   taskId: number
+  siteId?: number | null
   wpPostId: number
-  postType: 'post' | 'product'
+  postType: SeoPostType
   url: string
   actionScope: SeoActionScope
   beforeJson: SeoWpSnapshot
@@ -234,6 +297,7 @@ export interface SeoHistoryItem {
 
 export interface SeoTrackedArticle {
   id: number
+  siteId?: number | null
   executionId: number | null
   wpPostId: number
   url: string
@@ -249,17 +313,46 @@ export interface SeoTrackedArticle {
   periodEndDate: string | null
 }
 
+function withSiteIdQuery(path: string, siteId?: number): string {
+  if (siteId == null) return path
+  const separator = path.includes('?') ? '&' : '?'
+  return `${path}${separator}siteId=${siteId}`
+}
+
 export const seoApi = {
-  getConfig: () => apiClient.get<SeoConfigResponse>('/automation/seo/config'),
-  updateConfig: (payload: Partial<SeoJobConfig> & { status?: 'ACTIVE' | 'DISABLED' }) =>
-    apiClient.patch<SeoConfigResponse>('/automation/seo/config', payload),
-  startRun: (mode: SeoRunMode = 'SYNC_AND_OPTIMIZE') =>
-    apiClient.post<{ runId: number; executionId: number; workflowInstanceId: string; mode: SeoRunMode; dryRun: boolean }>(
-      '/automation/seo/runs',
-      { mode },
+  listSites: () => apiClient.get<SeoSite[]>('/automation/seo/sites'),
+  createSite: (payload: CreateSeoSitePayload) => apiClient.post<SeoSite>('/automation/seo/sites', payload),
+  updateSite: (siteId: number, payload: UpdateSeoSitePayload) =>
+    apiClient.patch<SeoSite>(`/automation/seo/sites/${siteId}`, payload),
+  saveSiteWordPress: (siteId: number, payload: SaveSiteWordPressPayload) =>
+    apiClient.post<SeoSite>(`/automation/seo/sites/${siteId}/wordpress`, payload),
+  deleteSite: (siteId: number) => apiClient.delete<SeoSite>(`/automation/seo/sites/${siteId}`),
+  getConfig: (siteId?: number) =>
+    apiClient.get<SeoConfigResponse>(withSiteIdQuery('/automation/seo/config', siteId)),
+  updateConfig: (
+    payload: Partial<SeoJobConfig> & { status?: 'ACTIVE' | 'DISABLED'; siteId?: number },
+    siteId?: number,
+  ) => {
+    const resolvedSiteId = siteId ?? payload.siteId
+    const body = resolvedSiteId != null ? { ...payload, siteId: resolvedSiteId } : payload
+    return apiClient.patch<SeoConfigResponse>(withSiteIdQuery('/automation/seo/config', resolvedSiteId), body)
+  },
+  startRun: (mode: SeoRunMode = 'SYNC_AND_OPTIMIZE', siteId?: number) =>
+    apiClient.post<{
+      runId: number
+      executionId: number
+      workflowInstanceId: string
+      siteId?: number
+      mode: SeoRunMode
+      dryRun: boolean
+    }>(
+      withSiteIdQuery('/automation/seo/runs', siteId),
+      siteId != null ? { mode, siteId } : { mode },
     ),
-  getOverview: (days = 28) => apiClient.get<SeoOverviewResponse>(`/automation/seo/overview?days=${days}`),
-  listRuns: () => apiClient.get<SeoOptimizationRun[]>('/automation/seo/runs'),
+  getOverview: (days = 28, siteId?: number) =>
+    apiClient.get<SeoOverviewResponse>(withSiteIdQuery(`/automation/seo/overview?days=${days}`, siteId)),
+  listRuns: (siteId?: number) =>
+    apiClient.get<SeoOptimizationRun[]>(withSiteIdQuery('/automation/seo/runs', siteId)),
   getRun: (id: number) => apiClient.get<SeoRunDetailResponse>(`/automation/seo/runs/${id}`),
   cancelRun: (id: number) =>
     apiClient.post<{ runId: number; status: 'CANCELLED'; terminatedEngine: boolean }>(`/automation/seo/runs/${id}/cancel`),
@@ -271,10 +364,12 @@ export const seoApi = {
   rejectTask: (taskId: number) => apiClient.post<SeoUrlTask>(`/automation/seo/tasks/${taskId}/reject`),
   retryTask: (taskId: number) =>
     apiClient.post<{ taskId: number; runId: number; workflowInstanceId: string }>(`/automation/seo/tasks/${taskId}/retry`),
-  listHistory: () => apiClient.get<SeoHistoryItem[]>('/automation/seo/history'),
+  listHistory: (siteId?: number) =>
+    apiClient.get<SeoHistoryItem[]>(withSiteIdQuery('/automation/seo/history', siteId)),
   rollbackHistory: (historyId: number) =>
     apiClient.post<{ historyId: number; wpPostId: number; restoredContent: boolean }>(`/automation/seo/history/${historyId}/rollback`),
-  listTrackedArticles: () => apiClient.get<SeoTrackedArticle[]>('/automation/seo/tracked-articles'),
+  listTrackedArticles: (siteId?: number) =>
+    apiClient.get<SeoTrackedArticle[]>(withSiteIdQuery('/automation/seo/tracked-articles', siteId)),
   listGscSites: () => apiClient.get<{ sites: Array<{ siteUrl: string; permissionLevel: string }> }>('/automation/integrations/google/gsc-sites'),
   saveGscProperty: (siteUrl: string) => apiClient.post('/automation/integrations/google/gsc-property', { siteUrl }),
 }

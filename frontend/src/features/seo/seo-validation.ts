@@ -51,3 +51,31 @@ export function parseSeoQuickSettings(
 
   return { ok: true, maxUrlsPerRun, minConfidenceScore }
 }
+
+function parseValidSiteId(raw: string | null, validIds: Set<number>): number | null {
+  if (raw == null) return null
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return null
+  return validIds.has(parsed) ? parsed : null
+}
+
+/**
+ * Resolves the initial active SEO site ID by priority:
+ * valid URL `?siteId=` -> valid stored `siteId` -> default site -> first active site.
+ */
+export function pickInitialSiteId(
+  sites: ReadonlyArray<{ id: number; isDefault?: boolean }>,
+  querySiteId: string | null,
+  storedSiteId: string | null,
+): number | null {
+  if (sites.length === 0) return null
+  const validIds = new Set(sites.map((site) => site.id))
+  const fromQuery = parseValidSiteId(querySiteId, validIds)
+  if (fromQuery !== null) return fromQuery
+  const fromStorage = parseValidSiteId(storedSiteId, validIds)
+  if (fromStorage !== null) return fromStorage
+  const defaultSite = sites.find((site) => Boolean(site.isDefault))
+  return defaultSite ? defaultSite.id : (sites[0]?.id ?? null)
+}
