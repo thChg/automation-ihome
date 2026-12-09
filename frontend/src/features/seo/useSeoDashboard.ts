@@ -246,9 +246,7 @@ export function useSeoDashboard() {
       selectedSiteIdRef.current = nextSiteId
       setSelectedSiteId(nextSiteId)
       persistSelectedSiteId(nextSiteId)
-      prevWatchedRunRef.current = null
-      setSelectedRunId(null)
-      setRunDetail(null)
+      clearBundle()
       setSelectedTask(null)
       setSelectedHistoryItem(null)
       setLogDrawerTask(null)
@@ -269,7 +267,7 @@ export function useSeoDashboard() {
         }
       }
     },
-    [applyBundle, days],
+    [applyBundle, clearBundle, days],
   )
 
   const reloadSites = useCallback(
@@ -300,9 +298,7 @@ export function useSeoDashboard() {
         persistSelectedSiteId(nextSiteId)
 
         if (siteChanged) {
-          prevWatchedRunRef.current = null
-          setSelectedRunId(null)
-          setRunDetail(null)
+          clearBundle()
         }
 
         if (nextSiteId === null) {
