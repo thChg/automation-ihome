@@ -405,11 +405,14 @@ function SeoSiteManagerForm({
               <div>
                 <p className="text-sm font-medium text-foreground">Đặt làm website mặc định</p>
                 <p className="text-xs text-muted-foreground">
-                  Tự động chọn khi mở trang SEO nếu chưa chọn site khác
+                  {persistedSite?.isDefault
+                    ? 'Website này đang là mặc định. Hãy đặt một website khác làm mặc định để chuyển đổi.'
+                    : 'Tự động chọn khi mở trang SEO nếu chưa chọn site khác'}
                 </p>
               </div>
               <Switch
                 checked={form.isDefault}
+                disabled={Boolean(persistedSite?.isDefault)}
                 aria-label="Đặt làm website mặc định"
                 onCheckedChange={(checked) => updateField('isDefault', checked)}
               />

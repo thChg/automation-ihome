@@ -370,7 +370,10 @@ export function SeoDashboardPage() {
           siteWpUrl={selectedSite?.wpSiteUrl}
           busy={busyAction === 'approve' || busyAction === 'reject'}
           error={modalError}
-          onClose={() => setSelectedTask(null)}
+          onClose={() => {
+            setModalError('')
+            setSelectedTask(null)
+          }}
           onApprove={(overrides) => void handleApprove(overrides)}
           onReject={() => void handleReject()}
         />

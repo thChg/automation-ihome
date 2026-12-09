@@ -249,7 +249,10 @@ export function useSeoDashboard() {
       clearBundle()
       setSelectedTask(null)
       setSelectedHistoryItem(null)
+      setRollbackTarget(null)
+      setCancelTargetRun(null)
       setLogDrawerTask(null)
+      setModalError('')
       setSettingsOpen(false)
       setLoading(true)
 
@@ -299,6 +302,12 @@ export function useSeoDashboard() {
 
         if (siteChanged) {
           clearBundle()
+          setSelectedTask(null)
+          setSelectedHistoryItem(null)
+          setRollbackTarget(null)
+          setCancelTargetRun(null)
+          setLogDrawerTask(null)
+          setModalError('')
         }
 
         if (nextSiteId === null) {
@@ -553,11 +562,14 @@ export function useSeoDashboard() {
         await loadAll(days, selectedRunId, activeSiteId)
       }
     } catch (err) {
+      if (!mountedRef.current || selectedSiteIdRef.current !== activeSiteId) return
       const msg = extractApiError(err, 'Không thể áp dụng lên WordPress')
       setModalError(msg)
       toast.error(msg)
     } finally {
-      setBusyAction(null)
+      if (mountedRef.current) {
+        setBusyAction(null)
+      }
     }
   }
 
@@ -565,6 +577,7 @@ export function useSeoDashboard() {
     if (!selectedTask) return
     const activeSiteId = selectedSiteIdRef.current
     setBusyAction('reject')
+    setModalError('')
     try {
       await seoApi.rejectTask(selectedTask.id)
       toast.success(`Đã bỏ qua đề xuất cho ${selectedTask.url}`)
@@ -573,11 +586,14 @@ export function useSeoDashboard() {
         await loadAll(days, selectedRunId, activeSiteId)
       }
     } catch (err) {
+      if (!mountedRef.current || selectedSiteIdRef.current !== activeSiteId) return
       const msg = extractApiError(err, 'Không thể bỏ qua đề xuất')
       setModalError(msg)
       toast.error(msg)
     } finally {
-      setBusyAction(null)
+      if (mountedRef.current) {
+        setBusyAction(null)
+      }
     }
   }
 

@@ -454,7 +454,9 @@ export function AutomationIntegrationsPage() {
         setGoogleSpreadsheet={setGoogleSpreadsheet}
         googleSheets={googleSheets}
         setGoogleSheets={setGoogleSheets}
-        onSaved={refreshIntegrations}
+        onSaved={async () => {
+          await Promise.all([refreshIntegrations(), refreshSites()])
+        }}
       />
 
       <AiIntegrationSheet

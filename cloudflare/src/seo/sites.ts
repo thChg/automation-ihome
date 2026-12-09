@@ -563,6 +563,11 @@ export async function updateSeoSite(
   if (nextStatus === 'ARCHIVED' && patch.isDefault === true) {
     throw new HTTPException(400, { message: 'Website đã lưu trữ không thể đặt làm mặc định' })
   }
+  if (existing.isDefault && patch.isDefault === false && nextStatus !== 'ARCHIVED') {
+    throw new HTTPException(400, {
+      message: 'Không thể tắt mặc định của website đang là mặc định. Hãy đặt một website khác làm mặc định.',
+    })
+  }
 
   const nextGscSiteUrl = patch.gscSiteUrl !== undefined ? patch.gscSiteUrl.trim() : existing.gscSiteUrl
   if (nextStatus === 'ACTIVE' && nextGscSiteUrl) {

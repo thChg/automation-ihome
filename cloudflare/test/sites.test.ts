@@ -223,6 +223,36 @@ describe('seo/sites registry, brand profile & per-site credentials', () => {
     ).rejects.toSatisfy((err: unknown) => err instanceof HTTPException && err.status === 409)
   })
 
+  it('rejects unsetting isDefault on the current active default site (400) and transfers default via isDefault: true', async () => {
+    const { db, sqlite } = createTestD1()
+    const env = makeEnv(db)
+
+    const siteA = await createSeoSite(env, 1, { name: 'Default Site', isDefault: true })
+    const siteB = await createSeoSite(env, 1, { name: 'Secondary Site', isDefault: false })
+
+    // Cannot unset isDefault directly on the active default site
+    await expect(
+      updateSeoSite(env, siteA.id, { isDefault: false }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof HTTPException && err.status === 400)
+
+    const stillDefaultA = await getSeoSiteById(db, siteA.id)
+    expect(stillDefaultA?.isDefault).toBe(true)
+
+    // Transferring default via isDefault: true on siteB works cleanly
+    const promotedB = await updateSeoSite(env, siteB.id, { isDefault: true })
+    expect(promotedB.isDefault).toBe(true)
+    expect((await getSeoSiteById(db, siteA.id))?.isDefault).toBe(false)
+
+    // Unsetting isDefault on a non-default site remains allowed (no-op)
+    const nonDefaultA = await updateSeoSite(env, siteA.id, { isDefault: false })
+    expect(nonDefaultA.isDefault).toBe(false)
+
+    const defaultCount = sqlite.prepare("SELECT COUNT(*) AS cnt FROM seo_sites WHERE status = 'ACTIVE' AND is_default = 1").get() as {
+      cnt: number
+    }
+    expect(defaultCount.cnt).toBe(1)
+  })
+
   it('resets connected WordPress credentials when wpSiteUrl changes and preserves them when unchanged', async () => {
     const { db, sqlite } = createTestD1()
     const env = makeEnv(db)
