@@ -14,15 +14,27 @@ export async function evaluatePending28DayImpacts(
   siteUrl: string,
   now = new Date(),
   fetchPagesFn: typeof fetchGscPageMetrics = fetchGscPageMetrics,
+  siteId?: number,
 ): Promise<{ evaluated: number; improved: number; declined: number; noChange: number }> {
   const cutoffIso = new Date(now.getTime() - 28 * 24 * 60 * 60 * 1000).toISOString()
+  const conditions = [
+    'is_rolled_back = 0',
+    'impact_evaluated_at IS NULL',
+    'applied_at <= ?',
+  ]
+  const bindings: unknown[] = [cutoffIso]
+  if (siteId !== undefined) {
+    conditions.push('site_id = ?')
+    bindings.push(siteId)
+  }
+
   const rows = await db.prepare(`
     SELECT id, url, applied_at, baseline_clicks, baseline_impressions, baseline_ctr, baseline_position
     FROM seo_optimization_history
-    WHERE is_rolled_back = 0 AND impact_evaluated_at IS NULL AND applied_at <= ?
+    WHERE ${conditions.join(' AND ')}
     ORDER BY applied_at ASC
     LIMIT 30
-  `).bind(cutoffIso).all<{
+  `).bind(...bindings).all<{
     id: number
     url: string
     applied_at: string

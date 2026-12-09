@@ -25,6 +25,12 @@ import type { CloudflareEnv } from '../src/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 import { Hono } from 'hono'
 import type { AppEnv } from '../src/auth'
+import {
+  acquireRunLock,
+  expireStaleSeoRuns,
+  findActiveSeoRun,
+  STALE_RUN_TIMEOUT_MS,
+} from '../src/seo/run-lock'
 
 describe('db helpers', () => {
   it('converts snake_case keys to camelCase and parses JSON columns', () => {
@@ -292,5 +298,92 @@ describe('schedule calculator', () => {
     expect(() => calculateNextExecution({ scheduleType: 'WEEKLY', scheduleConfig: { weekday: 9 } })).toThrow()
     expect(() => calculateNextExecution({ scheduleType: 'MONTHLY', scheduleConfig: { day: 35 } })).toThrow()
     expect(() => calculateNextExecution({ scheduleType: 'HOURLY' })).toThrow()
+  })
+})
+
+describe('seo run-lock multi-site isolation', () => {
+  function seedMultiSiteRuns(sqlite: ReturnType<typeof createTestD1>['sqlite']) {
+    const now = '2026-12-05T00:00:00.000Z'
+    sqlite.prepare(`
+      INSERT INTO seo_sites (id, slug, name, gsc_site_url, wp_site_url, is_default, status, created_by, created_at, updated_at)
+      VALUES
+        (1, 'site-1', 'Site 1', 'sc-domain:site1.vn', 'https://site1.vn', 1, 'ACTIVE', 1, ?, ?),
+        (2, 'site-2', 'Site 2', 'sc-domain:site2.vn', 'https://site2.vn', 0, 'ACTIVE', 1, ?, ?)
+    `).run(now, now, now, now)
+
+    sqlite.prepare(`
+      INSERT INTO automation_jobs (id, site_id, name, job_type, status, schedule_type, timezone, schedule_config, job_config, created_by, next_execution_at, created_at, updated_at)
+      VALUES
+        (1, 1, 'SEO 1', 'SEO_GSC_OPTIMIZATION', 'ACTIVE', 'WEEKLY', 'Asia/Ho_Chi_Minh', '{}', '{}', 1, ?, ?, ?),
+        (2, 2, 'SEO 2', 'SEO_GSC_OPTIMIZATION', 'ACTIVE', 'WEEKLY', 'Asia/Ho_Chi_Minh', '{}', '{}', 1, ?, ?, ?)
+    `).run(now, now, now, now, now, now)
+
+    sqlite.prepare(`
+      INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at)
+      VALUES
+        (10, 'exec-s1-1', 1, 'RUNNING', 'MANUAL', '{}', ?, ?),
+        (11, 'exec-s2-1', 2, 'RUNNING', 'MANUAL', '{}', ?, ?),
+        (12, 'exec-s1-2', 1, 'PENDING', 'MANUAL', '{}', ?, ?)
+    `).run(now, now, now, now, now, now)
+
+    sqlite.prepare(`
+      INSERT INTO automation_execution_queue (execution_id, status, available_at, idempotency_key, created_at, updated_at)
+      VALUES
+        (10, 'RUNNING', ?, 'exec-s1-1', ?, ?),
+        (11, 'RUNNING', ?, 'exec-s2-1', ?, ?),
+        (12, 'RUNNING', ?, 'exec-s1-2', ?, ?)
+    `).run(now, now, now, now, now, now, now, now, now)
+  }
+
+  it('allows site 2 to acquire lock while site 1 is RUNNING, while blocking a second run on site 1', async () => {
+    const { db, sqlite } = createTestD1()
+    seedMultiSiteRuns(sqlite)
+    const now = new Date('2026-12-05T12:00:00Z')
+    const recentStart = new Date(now.getTime() - 10 * 60_000).toISOString()
+
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_runs (id, execution_id, site_id, site_url, mode, dry_run, status, started_at)
+      VALUES (1, 10, 1, 'sc-domain:site1.vn', 'SYNC_AND_OPTIMIZE', 1, 'RUNNING', ?)
+    `).run(recentStart)
+
+    expect(await findActiveSeoRun(db, { siteId: 1, now })).toEqual({ id: 1, started_at: recentStart })
+    expect(await findActiveSeoRun(db, { siteId: 2, now })).toBeNull()
+    expect(await findActiveSeoRun(db, now)).toEqual({ id: 1, started_at: recentStart })
+
+    const site2Lock = await acquireRunLock(db, 2, { siteId: 2, now })
+    expect(site2Lock).toEqual({ acquired: true, expiredRunIds: [] })
+
+    const site1SecondLock = await acquireRunLock(db, 3, { siteId: 1, now })
+    expect(site1SecondLock).toEqual({ acquired: false, expiredRunIds: [] })
+  })
+
+  it('expires stale runs only for the scoped siteId without touching active or stale runs on other sites', async () => {
+    const { db, sqlite } = createTestD1()
+    seedMultiSiteRuns(sqlite)
+    const now = new Date('2026-12-05T12:00:00Z')
+    const staleStart = new Date(now.getTime() - STALE_RUN_TIMEOUT_MS - 60 * 60_000).toISOString()
+    const recentStart = new Date(now.getTime() - 10 * 60_000).toISOString()
+
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_runs (id, execution_id, site_id, site_url, mode, dry_run, status, started_at)
+      VALUES
+        (1, 10, 1, 'sc-domain:site1.vn', 'SYNC_AND_OPTIMIZE', 1, 'RUNNING', ?),
+        (2, 11, 2, 'sc-domain:site2.vn', 'SYNC_AND_OPTIMIZE', 1, 'RUNNING', ?)
+    `).run(staleStart, recentStart)
+
+    expect(await expireStaleSeoRuns(db, { siteId: 2, now })).toEqual([])
+    const site1StillRunning = sqlite.prepare('SELECT status FROM seo_optimization_runs WHERE id = 1').get() as { status: string }
+    expect(site1StillRunning.status).toBe('RUNNING')
+
+    const site2Blocked = await acquireRunLock(db, 3, { siteId: 2, now })
+    expect(site2Blocked).toEqual({ acquired: false, expiredRunIds: [] })
+
+    const site1Acquired = await acquireRunLock(db, 3, { siteId: 1, now })
+    expect(site1Acquired).toEqual({ acquired: true, expiredRunIds: [1] })
+
+    const run1After = sqlite.prepare('SELECT status FROM seo_optimization_runs WHERE id = 1').get() as { status: string }
+    const run2After = sqlite.prepare('SELECT status FROM seo_optimization_runs WHERE id = 2').get() as { status: string }
+    expect(run1After.status).toBe('FAILED')
+    expect(run2After.status).toBe('RUNNING')
   })
 })
