@@ -12,7 +12,7 @@ import {
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { automationApi, type AutomationJob, type JobType } from '../../api'
+import { automationApi, seoApi, type AutomationJob, type JobType, type SeoSite } from '../../api'
 import {
   Badge,
   Button,
@@ -63,6 +63,7 @@ function toJobDraft(job: AutomationJob): JobDraft {
   const scheduleConfig = job.scheduleConfig as { hour?: number; minute?: number }
   const jobConfig = job.jobConfig
   return {
+    siteId: job.siteId ? String(job.siteId) : jobConfig.siteId ? String(jobConfig.siteId) : '',
     name: job.name,
     jobType: job.jobType === 'ZALO_MESSAGING' ? 'ZALO_MESSAGING' : 'SEO_ARTICLE_GENERATION',
     scheduleType: job.scheduleType,
@@ -90,6 +91,7 @@ function jobTypeBadge(type: JobType) {
 export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
   const navigate = useNavigate()
   const [jobs, setJobs] = useState<AutomationJob[]>([])
+  const [sites, setSites] = useState<SeoSite[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DISABLED'>('ALL')
@@ -120,8 +122,13 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
     let active = true
     async function loadInitial() {
       try {
-        const response = await automationApi.listJobs()
-        if (active) setJobs(response.data)
+        const [jobsRes, sitesRes] = await Promise.all([
+          automationApi.listJobs(),
+          seoApi.listSites().catch(() => null),
+        ])
+        if (!active) return
+        setJobs(jobsRes.data)
+        if (sitesRes) setSites(sitesRes.data)
       } catch (err) {
         if (active) toast.error(extractApiError(err, 'Không thể tải danh sách công việc'))
       } finally {
@@ -141,7 +148,7 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
 
   function openJobEditor(job: AutomationJob) {
     if (job.jobType === 'SEO_GSC_OPTIMIZATION') {
-      void navigate('/seo')
+      void navigate(job.siteId ? `/seo?siteId=${job.siteId}` : '/seo')
       return
     }
     setJobDraft(toJobDraft(job))
@@ -150,7 +157,7 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
 
   function openJobDetails(job: AutomationJob) {
     if (job.jobType === 'SEO_GSC_OPTIMIZATION') {
-      void navigate('/seo')
+      void navigate(job.siteId ? `/seo?siteId=${job.siteId}` : '/seo')
       return
     }
     setJobDraft(toJobDraft(job))
@@ -201,7 +208,9 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
 
   function buildPayloadFromDraft() {
     const seo = jobDraft.jobType === 'SEO_ARTICLE_GENERATION'
+    const parsedSiteId = seo && jobDraft.siteId ? Number(jobDraft.siteId) : null
     return {
+      siteId: parsedSiteId,
       name: jobDraft.name.trim(),
       jobType: jobDraft.jobType,
       scheduleType: jobDraft.scheduleType,
@@ -209,6 +218,7 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
       scheduleConfig: { hour: Number(jobDraft.hour), minute: Number(jobDraft.minute) },
       jobConfig: seo
         ? {
+          ...(parsedSiteId !== null ? { siteId: parsedSiteId } : {}),
           spreadsheetId: jobDraft.spreadsheetId.trim(),
           sheetName: jobDraft.sheetName.trim(),
           keywordColumn: jobDraft.keywordColumn.trim(),
@@ -259,6 +269,8 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
       setSubmitting(false)
     }
   }
+
+  const siteNameById = new Map(sites.map((site) => [site.id, site.name]))
 
   const filteredJobs = jobs.filter((job) => {
     const matchesName = job.name.toLowerCase().includes(search.trim().toLowerCase())
@@ -356,11 +368,18 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
                 {filteredJobs.map((job) => {
                   const isBusy = busyJobId === job.id
                   const isGsc = job.jobType === 'SEO_GSC_OPTIMIZATION'
+                  const resolvedSiteId = job.siteId ?? (typeof job.jobConfig.siteId === 'number' ? job.jobConfig.siteId : null)
+                  const siteLabel = resolvedSiteId ? siteNameById.get(resolvedSiteId) : null
                   return (
                     <TableRow key={job.id}>
                       <TableCell>
                         <div className="min-w-0">
-                          <p className="font-medium text-foreground">{job.name}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-medium text-foreground">{job.name}</p>
+                            {job.jobType !== 'ZALO_MESSAGING' && siteLabel && (
+                              <Badge variant="outline">{siteLabel}</Badge>
+                            )}
+                          </div>
                           <p className="text-xs text-muted-foreground">
                             Chu kỳ: {job.scheduleType} · Lần chạy cuối: {formatDateVi(job.lastExecutionAt, true)}
                           </p>
@@ -381,7 +400,11 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
                       <TableCell className="text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
                           {isGsc ? (
-                            <Button size="sm" variant="outline" onClick={() => void navigate('/seo')}>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void navigate(job.siteId ? `/seo?siteId=${job.siteId}` : '/seo')}
+                            >
                               Mở SEO
                               <ArrowUpRight className="h-3.5 w-3.5" />
                             </Button>

@@ -27,6 +27,7 @@ import {
   updateRunStepProgress,
 } from './progress'
 import { acquireRunLock, addSeoTaskLog, isRunCancelled, STALE_RUN_TIMEOUT_MS } from './run-lock'
+import { getSeoSiteById, resolveSeoSite, type SeoSiteRecord } from './sites'
 import { recordTrackedArticle, syncDraftTrackedArticles } from './tracked-articles'
 import {
   parseSeoJobConfig,
@@ -36,7 +37,11 @@ import {
   type SeoTaskStatus,
   type SeoWorkflowParams,
 } from './types'
-import { createWordPressSeoAdapter, type WordPressSeoAdapter } from './wp-adapter'
+import {
+  createWordPressSeoAdapter,
+  createWordPressSeoAdapterForSite,
+  type WordPressSeoAdapter,
+} from './wp-adapter'
 
 export {
   acquireRunLock,
@@ -64,7 +69,7 @@ const AI_RETRY_OPTIONS = {
 
 export interface WorkflowDeps {
   getGoogleToken?: (env: CloudflareEnv) => Promise<string>
-  createWpAdapter?: (env: CloudflareEnv) => Promise<WordPressSeoAdapter>
+  createWpAdapter?: (env: CloudflareEnv, siteId?: number) => Promise<WordPressSeoAdapter>
   fetchDailyMetrics?: typeof fetchGscDailySiteMetrics
   fetchPageMetrics?: typeof fetchGscPageMetrics
   fetchTopQueries?: typeof fetchGscTopQueriesForUrl
@@ -72,6 +77,31 @@ export interface WorkflowDeps {
   onAutoApply?: (env: CloudflareEnv, wpAdapter: WordPressSeoAdapter, taskId: number) => Promise<void>
   sendZaloSummary?: typeof sendZaloRunSummary
   now?: () => Date
+}
+
+function parsePositiveSiteId(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim())
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+  }
+  return null
+}
+
+async function resolveWpAdapter(
+  env: CloudflareEnv,
+  deps: WorkflowDeps,
+  siteId?: number | null,
+): Promise<WordPressSeoAdapter> {
+  if (deps.createWpAdapter) {
+    return deps.createWpAdapter(env, siteId ?? undefined)
+  }
+  if (siteId !== undefined && siteId !== null && siteId > 0) {
+    return createWordPressSeoAdapterForSite(env, siteId)
+  }
+  return createWordPressSeoAdapter(env)
 }
 
 async function defaultGetGoogleToken(env: CloudflareEnv): Promise<string> {
@@ -82,7 +112,7 @@ async function defaultGetGoogleToken(env: CloudflareEnv): Promise<string> {
 
 async function loadExecutionAndRun(env: CloudflareEnv, params: SeoWorkflowParams) {
   const execRow = await env.DB.prepare(`
-    SELECT e.id, e.execution_id, e.job_id, e.input_snapshot, j.job_config
+    SELECT e.id, e.execution_id, e.job_id, e.input_snapshot, j.job_config, j.site_id
     FROM automation_executions e
     JOIN automation_jobs j ON j.id = e.job_id
     WHERE e.id = ?
@@ -92,36 +122,80 @@ async function loadExecutionAndRun(env: CloudflareEnv, params: SeoWorkflowParams
     job_id: number
     input_snapshot: string
     job_config: string
+    site_id: number | null
   }>()
   if (!execRow) throw new Error(`Execution ${params.executionId} not found`)
 
   const jobCfg = JSON.parse(execRow.job_config || '{}') as Record<string, unknown>
   const snapCfg = JSON.parse(execRow.input_snapshot || '{}') as Record<string, unknown>
-  const googleCfg = await integrationConfig(env, 'GOOGLE')
+
+  let runRow = params.runId
+    ? await env.DB.prepare('SELECT id, site_id FROM seo_optimization_runs WHERE id = ?').bind(params.runId).first<{ id: number; site_id: number | null }>()
+    : await env.DB.prepare('SELECT id, site_id FROM seo_optimization_runs WHERE execution_id = ?').bind(execRow.id).first<{ id: number; site_id: number | null }>()
+
+  let requestedSiteId =
+    parsePositiveSiteId(snapCfg.siteId)
+    ?? parsePositiveSiteId(runRow?.site_id)
+    ?? parsePositiveSiteId(execRow.site_id)
+    ?? parsePositiveSiteId(jobCfg.siteId)
+
+  if (requestedSiteId === null && params.retryTaskId) {
+    const retryTaskRow = await env.DB.prepare('SELECT site_id FROM seo_url_tasks WHERE id = ?')
+      .bind(params.retryTaskId)
+      .first<{ site_id: number | null }>()
+    requestedSiteId = parsePositiveSiteId(retryTaskRow?.site_id)
+  }
+
+  let site: SeoSiteRecord | null = null
+  if (requestedSiteId !== null) {
+    site = await getSeoSiteById(env.DB, requestedSiteId)
+    if (!site) {
+      throw new Error(`SEO site ${requestedSiteId} not found`)
+    }
+  } else {
+    try {
+      site = await resolveSeoSite(env.DB)
+    } catch {
+      site = null
+    }
+  }
+
+  const googleCfg = site ? {} : await integrationConfig(env, 'GOOGLE')
+  const explicitSnapUrl = typeof snapCfg.siteUrl === 'string' ? snapCfg.siteUrl.trim() : ''
+  const explicitJobUrl = typeof jobCfg.siteUrl === 'string' ? jobCfg.siteUrl.trim() : ''
+  const googleGscUrl = typeof googleCfg.gscSiteUrl === 'string' ? googleCfg.gscSiteUrl.trim() : ''
+  const resolvedSiteUrl = site
+    ? (explicitSnapUrl || site.gscSiteUrl || explicitJobUrl)
+    : (explicitSnapUrl || explicitJobUrl || googleGscUrl)
+
+  const effectiveSiteId = site?.id ?? null
   const merged = parseSeoJobConfig({
     ...jobCfg,
     ...snapCfg,
-    siteUrl: snapCfg.siteUrl || jobCfg.siteUrl || (typeof googleCfg.gscSiteUrl === 'string' ? googleCfg.gscSiteUrl : ''),
+    ...(effectiveSiteId !== null ? { siteId: effectiveSiteId } : {}),
+    siteUrl: resolvedSiteUrl,
   })
-
-  let runRow = params.runId
-    ? await env.DB.prepare('SELECT id FROM seo_optimization_runs WHERE id = ?').bind(params.runId).first<{ id: number }>()
-    : await env.DB.prepare('SELECT id FROM seo_optimization_runs WHERE execution_id = ?').bind(execRow.id).first<{ id: number }>()
 
   if (!runRow) {
     const ts = nowIso()
     runRow = await env.DB.prepare(`
-      INSERT INTO seo_optimization_runs (execution_id, workflow_instance_id, site_url, mode, dry_run, status, started_at)
-      VALUES (?, ?, ?, ?, ?, 'RUNNING', ?)
-      RETURNING id
-    `).bind(execRow.id, execRow.execution_id, merged.siteUrl, merged.mode, merged.dryRun ? 1 : 0, ts).first<{ id: number }>()
+      INSERT INTO seo_optimization_runs (execution_id, workflow_instance_id, site_id, site_url, mode, dry_run, status, started_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'RUNNING', ?)
+      RETURNING id, site_id
+    `).bind(execRow.id, execRow.execution_id, effectiveSiteId, merged.siteUrl, merged.mode, merged.dryRun ? 1 : 0, ts).first<{ id: number; site_id: number | null }>()
   } else {
-    await env.DB.prepare(`UPDATE seo_optimization_runs SET status = 'RUNNING' WHERE id = ?`).bind(runRow.id).run()
+    await env.DB.prepare(`
+      UPDATE seo_optimization_runs
+      SET status = 'RUNNING', site_id = COALESCE(site_id, ?)
+      WHERE id = ?
+    `).bind(effectiveSiteId, runRow.id).run()
   }
 
   return {
     executionId: execRow.id,
     runId: runRow!.id,
+    siteId: effectiveSiteId,
+    site,
     config: merged,
   }
 }
@@ -132,6 +206,7 @@ async function syncGscAndCreateTasks(
   runId: number,
   config: SeoJobConfig,
   deps: WorkflowDeps,
+  site: SeoSiteRecord | null = null,
 ): Promise<{
   taskIds: number[]
   currentStart: string
@@ -142,6 +217,7 @@ async function syncGscAndCreateTasks(
   dailyCount: number
   currentPagesCount: number
 }> {
+  const siteId = site?.id ?? config.siteId ?? null
   if (!config.siteUrl) {
     throw new Error('GSC siteUrl is not configured. Please select a Search Console property in Configuration.')
   }
@@ -173,15 +249,16 @@ async function syncGscAndCreateTasks(
     await env.DB.batch(
       dailyMetrics.map((m) =>
         env.DB.prepare(`
-          INSERT INTO gsc_daily_site_metrics (site_url, metric_date, clicks, impressions, ctr, position, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO gsc_daily_site_metrics (site_id, site_url, metric_date, clicks, impressions, ctr, position, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(site_url, metric_date) DO UPDATE SET
+            site_id = excluded.site_id,
             clicks = excluded.clicks,
             impressions = excluded.impressions,
             ctr = excluded.ctr,
             position = excluded.position,
             updated_at = excluded.updated_at
-        `).bind(config.siteUrl, m.date, m.clicks, m.impressions, m.ctr, m.position, ts, ts),
+        `).bind(siteId, config.siteUrl, m.date, m.clicks, m.impressions, m.ctr, m.position, ts, ts),
       ),
     )
   }
@@ -211,11 +288,12 @@ async function syncGscAndCreateTasks(
     snapshotStmts.push(
       env.DB.prepare(`
         INSERT INTO gsc_url_snapshots
-          (run_id, site_url, url, period_end_date, clicks, impressions, ctr, position,
+          (run_id, site_id, site_url, url, period_end_date, clicks, impressions, ctr, position,
            prev_clicks, prev_impressions, prev_ctr, prev_position, issue_type, opportunity_score, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(site_url, url, period_end_date) DO UPDATE SET
           run_id = excluded.run_id,
+          site_id = excluded.site_id,
           clicks = excluded.clicks,
           impressions = excluded.impressions,
           ctr = excluded.ctr,
@@ -228,6 +306,7 @@ async function syncGscAndCreateTasks(
           opportunity_score = excluded.opportunity_score
       `).bind(
         runId,
+        siteId,
         config.siteUrl,
         norm,
         periods.currentEnd,
@@ -291,13 +370,17 @@ async function syncGscAndCreateTasks(
     env.DB.prepare(`
       SELECT DISTINCT url FROM seo_optimization_history
       WHERE is_rolled_back = 0 AND applied_at >= ?
-    `).bind(cooldownCutoff).all<{ url: string }>(),
+        AND (? IS NULL OR site_id = ?)
+    `).bind(cooldownCutoff, siteId, siteId).all<{ url: string }>(),
     env.DB.prepare(`
       SELECT DISTINCT t.url FROM seo_url_tasks t
       JOIN seo_optimization_runs r ON r.id = t.run_id
-      WHERE t.status = 'PENDING_APPROVAL'
-         OR (t.status IN ('RUNNING', 'QUEUED') AND r.status = 'RUNNING')
-    `).all<{ url: string }>(),
+      WHERE (? IS NULL OR COALESCE(t.site_id, r.site_id) = ?)
+        AND (
+          t.status = 'PENDING_APPROVAL'
+          OR (t.status IN ('RUNNING', 'QUEUED') AND r.status = 'RUNNING')
+        )
+    `).bind(siteId, siteId).all<{ url: string }>(),
   ])
 
   const blockedUrls = new Set<string>([
@@ -305,17 +388,24 @@ async function syncGscAndCreateTasks(
     ...activeTasks.results.map((r) => r.url),
   ])
 
-  const candidates = classifyAndRankCandidates(currentPages, prevPages, config, blockedUrls)
+  const candidates = classifyAndRankCandidates(
+    currentPages,
+    prevPages,
+    config,
+    blockedUrls,
+    site?.brandProfile.excludedUrlPrefixes,
+  )
   const taskIds: number[] = []
 
   for (const candidate of candidates) {
     const inserted = await env.DB.prepare(`
       INSERT INTO seo_url_tasks
-        (run_id, url, issue_type, current_step, status, before_json, created_at, updated_at)
-      VALUES (?, ?, ?, 'QUEUED', 'QUEUED', ?, ?, ?)
+        (run_id, site_id, url, issue_type, current_step, status, before_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'QUEUED', 'QUEUED', ?, ?, ?)
       RETURNING id
     `).bind(
       runId,
+      siteId,
       candidate.url,
       candidate.issueType,
       json({
@@ -367,7 +457,9 @@ export async function processSingleUrlTask(
   config: SeoJobConfig,
   periods: { currentStart: string; currentEnd: string },
   deps: WorkflowDeps,
+  site: SeoSiteRecord | null = null,
 ): Promise<void> {
+  const effectiveSiteId = site?.id ?? config.siteId ?? null
   try {
     const fetchResult = await step.do(`fetch-wp-${taskId}`, WP_RETRY_OPTIONS, async () => {
       const taskRow = await env.DB.prepare(`
@@ -401,7 +493,7 @@ export async function processSingleUrlTask(
         WHERE id = ?
       `).bind(nowIso(), taskId).run()
 
-      const wpAdapter = await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
+      const wpAdapter = await resolveWpAdapter(env, deps, effectiveSiteId)
       const snapshot = await wpAdapter.resolveAndFetchByUrl(taskRow.url)
       if (!snapshot) {
         await env.DB.prepare(`
@@ -473,6 +565,7 @@ export async function processSingleUrlTask(
           prevClicks: fetchResult.gscBaseline.prevClicks,
         },
         topQueries: fetchResult.topQueries,
+        ...(site ? { brandProfile: site.brandProfile } : {}),
       })
 
       const validation = validateSeoProposal({
@@ -482,6 +575,7 @@ export async function processSingleUrlTask(
         focusKeyword: fetchResult.fullSnapshot.rankMath.focusKeyword,
         proposal: aiResult.proposal,
         minConfidenceScore: config.minConfidenceScore,
+        ...(site ? { brandProfile: site.brandProfile } : {}),
       })
 
       let nextStatus: SeoTaskStatus
@@ -529,7 +623,7 @@ export async function processSingleUrlTask(
 
     if (aiStepResult.shouldAutoApply) {
       await step.do(`apply-wp-${taskId}`, WP_RETRY_OPTIONS, async () => {
-        const wpAdapter = await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
+        const wpAdapter = await resolveWpAdapter(env, deps, effectiveSiteId)
         if (deps.onAutoApply) {
           await deps.onAutoApply(env, wpAdapter, taskId)
         } else {
@@ -677,7 +771,12 @@ export async function executeSeoOptimizationRun(
   deps: WorkflowDeps = {},
 ): Promise<void> {
   const ctx = await step.do('load-execution-and-run', () => loadExecutionAndRun(env, params))
-  const lock = await step.do('acquire-run-lock', () => acquireRunLock(env.DB, ctx.runId, deps.now ? deps.now() : new Date()))
+  const lock = await step.do('acquire-run-lock', () =>
+    acquireRunLock(env.DB, ctx.runId, {
+      siteId: ctx.siteId ?? undefined,
+      now: deps.now ? deps.now() : new Date(),
+    }),
+  )
   if (!lock.acquired) {
     const ts = nowIso()
     await step.do('mark-lock-conflict', async () => {
@@ -729,7 +828,7 @@ export async function executeSeoOptimizationRun(
       taskIds = [params.retryTaskId]
     } else {
       const synced = await step.do('gsc-sync-and-filter', WP_RETRY_OPTIONS, () =>
-        syncGscAndCreateTasks(env, ctx.executionId, ctx.runId, ctx.config, deps),
+        syncGscAndCreateTasks(env, ctx.executionId, ctx.runId, ctx.config, deps, ctx.site),
       )
       taskIds = synced.taskIds
       periods = { ...periods, currentStart: synced.currentStart, currentEnd: synced.currentEnd }
@@ -737,11 +836,12 @@ export async function executeSeoOptimizationRun(
       const draftStats = await step.do('resolve-draft-tracked-articles', async () => {
         try {
           const draftCount = await env.DB.prepare(`
-            SELECT COUNT(*) AS cnt FROM seo_tracked_articles WHERE wp_status != 'publish' AND wp_status != 'trash'
-          `).first<{ cnt: number }>()
+            SELECT COUNT(*) AS cnt FROM seo_tracked_articles
+            WHERE (? IS NULL OR site_id = ?) AND wp_status != 'publish' AND wp_status != 'trash'
+          `).bind(ctx.siteId, ctx.siteId).first<{ cnt: number }>()
           if (Number(draftCount?.cnt || 0) === 0) return { checked: 0, promoted: 0 }
-          const wpAdapter = await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
-          return await syncDraftTrackedArticles(env.DB, wpAdapter, 10)
+          const wpAdapter = await resolveWpAdapter(env, deps, ctx.siteId)
+          return await syncDraftTrackedArticles(env.DB, wpAdapter, 10, ctx.siteId ?? undefined)
         } catch {
           return { checked: 0, promoted: 0 }
         }
@@ -758,6 +858,7 @@ export async function executeSeoOptimizationRun(
               ctx.config.siteUrl,
               deps.now ? deps.now() : new Date(),
               deps.fetchPageMetrics || fetchGscPageMetrics,
+              ctx.siteId ?? undefined,
             )
           } catch {
             return { evaluated: 0, improved: 0, declined: 0, noChange: 0 }
@@ -798,7 +899,7 @@ export async function executeSeoOptimizationRun(
 
       const wpPreflight = await step.do('preflight-wordpress', async () => {
         try {
-          await (deps.createWpAdapter || createWordPressSeoAdapter)(env)
+          await resolveWpAdapter(env, deps, ctx.siteId)
           return { ok: true as const }
         } catch (err) {
           const rawMsg = err instanceof Error ? err.message : String(err)
@@ -821,7 +922,7 @@ export async function executeSeoOptimizationRun(
 
     for (const taskId of taskIds) {
       if (await isRunCancelled(env.DB, ctx.runId)) return
-      await processSingleUrlTask(env, step, taskId, ctx.config, periods, deps)
+      await processSingleUrlTask(env, step, taskId, ctx.config, periods, deps, ctx.site)
       if (await isRunCancelled(env.DB, ctx.runId)) return
       await step.sleep(`pace-${taskId}`, '3 seconds')
     }
@@ -834,8 +935,10 @@ export async function executeSeoOptimizationRun(
       await step.do('notify-zalo', async () => {
         try {
           const sender = deps.sendZaloSummary || sendZaloRunSummary
+          const siteName = ctx.site?.name?.trim() || ctx.site?.brandProfile.brandName?.trim() || undefined
           const sent = await sender(env, {
             runId: ctx.runId,
+            ...(siteName ? { siteName } : {}),
             dryRun: ctx.config.dryRun,
             totalUrls: finalized.totalUrls,
             appliedUrls: finalized.applied,

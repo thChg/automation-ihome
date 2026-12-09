@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import {
   automationApi,
@@ -8,20 +8,72 @@ import {
   type SeoOptimizationRun,
   type SeoOverviewResponse,
   type SeoRunDetailResponse,
+  type SeoSite,
   type SeoTaskLog,
   type SeoTrackedArticle,
   type SeoUrlTask,
 } from '../../api'
 import { extractApiError } from '../../lib/utils'
-import { parseSeoQuickSettings } from './seo-validation'
+import { parseSeoQuickSettings, pickInitialSiteId } from './seo-validation'
 
-async function fetchSeoDashboardBundle(targetDays: number, preferredRunId?: number | null) {
+const SELECTED_SITE_STORAGE_KEY = 'seo-selected-site-id'
+
+interface SeoDashboardBundle {
+  config: SeoConfigResponse
+  overview: SeoOverviewResponse
+  runs: SeoOptimizationRun[]
+  history: SeoHistoryItem[]
+  articles: SeoTrackedArticle[]
+  nextRunId: number | null
+  runDetail: SeoRunDetailResponse | null
+}
+
+function readQuerySiteId(): string | null {
+  if (typeof window === 'undefined') return null
+  return new URLSearchParams(window.location.search).get('siteId')
+}
+
+function readStoredSiteId(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage.getItem(SELECTED_SITE_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function persistSelectedSiteId(siteId: number | null) {
+  if (typeof window === 'undefined') return
+  try {
+    if (siteId === null) {
+      window.localStorage.removeItem(SELECTED_SITE_STORAGE_KEY)
+    } else {
+      window.localStorage.setItem(SELECTED_SITE_STORAGE_KEY, String(siteId))
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+
+  const url = new URL(window.location.href)
+  if (siteId === null) {
+    url.searchParams.delete('siteId')
+  } else {
+    url.searchParams.set('siteId', String(siteId))
+  }
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+}
+
+async function fetchSeoDashboardBundle(
+  targetDays: number,
+  preferredRunId?: number | null,
+  siteId?: number,
+): Promise<SeoDashboardBundle> {
   const [cfg, ov, runList, histList, artList] = await Promise.all([
-    seoApi.getConfig(),
-    seoApi.getOverview(targetDays),
-    seoApi.listRuns(),
-    seoApi.listHistory(),
-    seoApi.listTrackedArticles(),
+    seoApi.getConfig(siteId),
+    seoApi.getOverview(targetDays, siteId),
+    seoApi.listRuns(siteId),
+    seoApi.listHistory(siteId),
+    seoApi.listTrackedArticles(siteId),
   ])
   const hasPreferred = preferredRunId != null && runList.data.some((r) => r.id === preferredRunId)
   const nextRunId = hasPreferred ? preferredRunId : (runList.data[0]?.id ?? null)
@@ -39,6 +91,8 @@ async function fetchSeoDashboardBundle(targetDays: number, preferredRunId?: numb
 }
 
 export function useSeoDashboard() {
+  const [sites, setSites] = useState<SeoSite[]>([])
+  const [selectedSiteId, setSelectedSiteId] = useState<number | null>(null)
   const [days, setDays] = useState(28)
   const [loading, setLoading] = useState(true)
   const [configRes, setConfigRes] = useState<SeoConfigResponse | null>(null)
@@ -70,48 +124,110 @@ export function useSeoDashboard() {
   const [modalError, setModalError] = useState('')
   const monitorSectionRef = useRef<HTMLDivElement | null>(null)
   const prevWatchedRunRef = useRef<{ id: number; status: SeoOptimizationRun['status'] } | null>(null)
+  const requestSeqRef = useRef(0)
+  const selectedSiteIdRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
 
-  const loadAll = useCallback(async (targetDays: number, preferredRunId?: number | null) => {
-    try {
-      const bundle = await fetchSeoDashboardBundle(targetDays, preferredRunId)
-      setConfigRes(bundle.config)
-      setOverview(bundle.overview)
-      setRuns(bundle.runs)
-      setHistory(bundle.history)
-      setArticles(bundle.articles)
-      setSelectedRunId(bundle.nextRunId)
-      setRunDetail(bundle.runDetail)
-    } catch (err) {
-      toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
-    } finally {
-      setLoading(false)
+  const selectedSite = useMemo(
+    () => sites.find((site) => site.id === selectedSiteId) ?? null,
+    [sites, selectedSiteId],
+  )
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
     }
   }, [])
 
+  const applyBundle = useCallback((bundle: SeoDashboardBundle) => {
+    setConfigRes(bundle.config)
+    setOverview(bundle.overview)
+    setRuns(bundle.runs)
+    setHistory(bundle.history)
+    setArticles(bundle.articles)
+    setSelectedRunId(bundle.nextRunId)
+    setRunDetail(bundle.runDetail)
+  }, [])
+
+  const clearBundle = useCallback(() => {
+    prevWatchedRunRef.current = null
+    setConfigRes(null)
+    setOverview(null)
+    setRuns([])
+    setHistory([])
+    setArticles([])
+    setSelectedRunId(null)
+    setRunDetail(null)
+  }, [])
+
+  const loadAll = useCallback(
+    async (targetDays: number, preferredRunId?: number | null, siteIdOverride?: number | null) => {
+      const targetSiteId = siteIdOverride !== undefined ? siteIdOverride : selectedSiteIdRef.current
+      if (targetSiteId === null) {
+        clearBundle()
+        setLoading(false)
+        return
+      }
+
+      const seq = ++requestSeqRef.current
+      try {
+        const bundle = await fetchSeoDashboardBundle(targetDays, preferredRunId, targetSiteId)
+        if (!mountedRef.current || requestSeqRef.current !== seq) return
+        applyBundle(bundle)
+      } catch (err) {
+        if (mountedRef.current && requestSeqRef.current === seq) {
+          toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
+        }
+      } finally {
+        if (mountedRef.current && requestSeqRef.current === seq) {
+          setLoading(false)
+        }
+      }
+    },
+    [applyBundle, clearBundle],
+  )
+
   useEffect(() => {
     let active = true
+    const seq = ++requestSeqRef.current
+
     async function loadInitial() {
       try {
-        const bundle = await fetchSeoDashboardBundle(28)
-        if (!active) return
-        setConfigRes(bundle.config)
-        setOverview(bundle.overview)
-        setRuns(bundle.runs)
-        setHistory(bundle.history)
-        setArticles(bundle.articles)
-        setSelectedRunId(bundle.nextRunId)
-        setRunDetail(bundle.runDetail)
+        const sitesRes = await seoApi.listSites()
+        if (!active || requestSeqRef.current !== seq) return
+
+        const nextSites = sitesRes.data
+        const initialSiteId = pickInitialSiteId(nextSites, readQuerySiteId(), readStoredSiteId())
+        selectedSiteIdRef.current = initialSiteId
+        setSites(nextSites)
+        setSelectedSiteId(initialSiteId)
+        persistSelectedSiteId(initialSiteId)
+
+        if (initialSiteId === null) {
+          clearBundle()
+          return
+        }
+
+        const bundle = await fetchSeoDashboardBundle(28, undefined, initialSiteId)
+        if (!active || requestSeqRef.current !== seq) return
+        applyBundle(bundle)
       } catch (err) {
-        if (active) toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
+        if (active && requestSeqRef.current === seq) {
+          toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
+        }
       } finally {
-        if (active) setLoading(false)
+        if (active && requestSeqRef.current === seq) {
+          setLoading(false)
+        }
       }
     }
+
     void loadInitial()
     return () => {
       active = false
     }
-  }, [])
+  }, [applyBundle, clearBundle])
 
   useEffect(() => {
     automationApi
@@ -121,6 +237,99 @@ export function useSeoDashboard() {
         // Zalo OA optional
       })
   }, [])
+
+  const selectSite = useCallback(
+    async (nextSiteId: number) => {
+      if (nextSiteId === selectedSiteIdRef.current) return
+
+      const seq = ++requestSeqRef.current
+      selectedSiteIdRef.current = nextSiteId
+      setSelectedSiteId(nextSiteId)
+      persistSelectedSiteId(nextSiteId)
+      clearBundle()
+      setSelectedTask(null)
+      setSelectedHistoryItem(null)
+      setRollbackTarget(null)
+      setCancelTargetRun(null)
+      setLogDrawerTask(null)
+      setModalError('')
+      setSettingsOpen(false)
+      setLoading(true)
+
+      try {
+        const bundle = await fetchSeoDashboardBundle(days, null, nextSiteId)
+        if (!mountedRef.current || requestSeqRef.current !== seq) return
+        applyBundle(bundle)
+      } catch (err) {
+        if (mountedRef.current && requestSeqRef.current === seq) {
+          toast.error(extractApiError(err, 'Không thể tải dữ liệu SEO Analytics'))
+        }
+      } finally {
+        if (mountedRef.current && requestSeqRef.current === seq) {
+          setLoading(false)
+        }
+      }
+    },
+    [applyBundle, clearBundle, days],
+  )
+
+  const reloadSites = useCallback(
+    async (preferredSiteId?: number | null) => {
+      const seq = ++requestSeqRef.current
+      try {
+        const sitesRes = await seoApi.listSites()
+        if (!mountedRef.current || requestSeqRef.current !== seq) return
+
+        const nextSites = sitesRes.data
+        setSites(nextSites)
+
+        let nextSiteId: number | null = null
+        if (preferredSiteId != null && nextSites.some((site) => site.id === preferredSiteId)) {
+          nextSiteId = preferredSiteId
+        } else if (
+          selectedSiteIdRef.current != null &&
+          nextSites.some((site) => site.id === selectedSiteIdRef.current)
+        ) {
+          nextSiteId = selectedSiteIdRef.current
+        } else {
+          nextSiteId = pickInitialSiteId(nextSites, readQuerySiteId(), readStoredSiteId())
+        }
+
+        const siteChanged = nextSiteId !== selectedSiteIdRef.current
+        selectedSiteIdRef.current = nextSiteId
+        setSelectedSiteId(nextSiteId)
+        persistSelectedSiteId(nextSiteId)
+
+        if (siteChanged) {
+          clearBundle()
+          setSelectedTask(null)
+          setSelectedHistoryItem(null)
+          setRollbackTarget(null)
+          setCancelTargetRun(null)
+          setLogDrawerTask(null)
+          setModalError('')
+        }
+
+        if (nextSiteId === null) {
+          clearBundle()
+          return
+        }
+
+        const bundle = await fetchSeoDashboardBundle(days, siteChanged ? null : selectedRunId, nextSiteId)
+        if (!mountedRef.current || requestSeqRef.current !== seq) return
+        applyBundle(bundle)
+      } catch (err) {
+        if (mountedRef.current && requestSeqRef.current === seq) {
+          toast.error(extractApiError(err, 'Không thể tải danh sách website SEO'))
+        }
+      } finally {
+        if (mountedRef.current && requestSeqRef.current === seq) {
+          setLoading(false)
+        }
+      }
+    },
+    [applyBundle, clearBundle, days, selectedRunId],
+  )
 
   const isRunning = runDetail?.status === 'RUNNING' || overview?.latestRun?.status === 'RUNNING'
   const activeBannerRun =
@@ -150,12 +359,12 @@ export function useSeoDashboard() {
   }, [runDetail])
 
   useEffect(() => {
-    if (!isRunning) return
+    if (!isRunning || selectedSiteId === null) return
     const timer = window.setInterval(() => {
-      void loadAll(days, selectedRunId)
+      void loadAll(days, selectedRunId, selectedSiteId)
     }, 3000)
     return () => window.clearInterval(timer)
-  }, [isRunning, days, selectedRunId, loadAll])
+  }, [isRunning, days, selectedRunId, selectedSiteId, loadAll])
 
   const openSettingsDrawer = useCallback(() => {
     if (configRes) {
@@ -169,11 +378,19 @@ export function useSeoDashboard() {
 
   async function handleChangeDays(nextDays: number) {
     setDays(nextDays)
+    const activeSiteId = selectedSiteIdRef.current
+    if (activeSiteId === null) return
+    const seqSnapshot = requestSeqRef.current
     try {
-      const ov = await seoApi.getOverview(nextDays)
+      const ov = await seoApi.getOverview(nextDays, activeSiteId)
+      if (!mountedRef.current || requestSeqRef.current !== seqSnapshot || selectedSiteIdRef.current !== activeSiteId) {
+        return
+      }
       setOverview(ov.data)
     } catch (err) {
-      toast.error(extractApiError(err, 'Không thể tải biểu đồ xu hướng SEO'))
+      if (mountedRef.current && requestSeqRef.current === seqSnapshot && selectedSiteIdRef.current === activeSiteId) {
+        toast.error(extractApiError(err, 'Không thể tải biểu đồ xu hướng SEO'))
+      }
     }
   }
 
@@ -196,13 +413,18 @@ export function useSeoDashboard() {
   async function confirmCancelRun() {
     if (!cancelTargetRun) return
     const targetId = cancelTargetRun.id
+    const activeSiteId = selectedSiteIdRef.current
     setBusyAction(`cancel-${targetId}`)
     try {
       await seoApi.cancelRun(targetId)
-      prevWatchedRunRef.current = { id: targetId, status: 'CANCELLED' }
-      setCancelTargetRun(null)
+      if (selectedSiteIdRef.current === activeSiteId) {
+        prevWatchedRunRef.current = { id: targetId, status: 'CANCELLED' }
+        setCancelTargetRun(null)
+      }
       toast.success(`Đã dừng đợt chạy SEO #${targetId}`)
-      await loadAll(days, targetId)
+      if (selectedSiteIdRef.current === activeSiteId) {
+        await loadAll(days, targetId, activeSiteId)
+      }
     } catch (err) {
       toast.error(extractApiError(err, `Không thể dừng đợt chạy #${targetId}`))
     } finally {
@@ -211,10 +433,14 @@ export function useSeoDashboard() {
   }
 
   async function toggleDryRun(checked: boolean) {
+    const activeSiteId = selectedSiteIdRef.current
+    if (activeSiteId === null) return
     setBusyAction('dry-run')
     try {
-      const updated = await seoApi.updateConfig({ dryRun: checked })
-      setConfigRes(updated.data)
+      const updated = await seoApi.updateConfig({ dryRun: checked }, activeSiteId)
+      if (mountedRef.current && selectedSiteIdRef.current === activeSiteId) {
+        setConfigRes(updated.data)
+      }
       toast.success(
         checked
           ? 'Đã BẬT Dry-Run (cả bấm tay và lịch Cron chỉ chạy thử, chưa ghi WordPress)'
@@ -229,6 +455,8 @@ export function useSeoDashboard() {
 
   async function saveQuickSettings(event: FormEvent) {
     event.preventDefault()
+    const activeSiteId = selectedSiteIdRef.current
+    if (activeSiteId === null) return
     const parsed = parseSeoQuickSettings(draftMaxUrls, draftMinConf)
     if (!parsed.ok) {
       toast.error(parsed.error)
@@ -236,14 +464,19 @@ export function useSeoDashboard() {
     }
     setBusyAction('save-settings')
     try {
-      const updated = await seoApi.updateConfig({
-        autoApplyMeta: draftAutoApply,
-        maxUrlsPerRun: parsed.maxUrlsPerRun,
-        minConfidenceScore: parsed.minConfidenceScore,
-        notifyZaloGroupIds: draftZaloIds,
-      })
-      setConfigRes(updated.data)
-      setSettingsOpen(false)
+      const updated = await seoApi.updateConfig(
+        {
+          autoApplyMeta: draftAutoApply,
+          maxUrlsPerRun: parsed.maxUrlsPerRun,
+          minConfidenceScore: parsed.minConfidenceScore,
+          notifyZaloGroupIds: draftZaloIds,
+        },
+        activeSiteId,
+      )
+      if (mountedRef.current && selectedSiteIdRef.current === activeSiteId) {
+        setConfigRes(updated.data)
+        setSettingsOpen(false)
+      }
       toast.success('Đã lưu cấu hình Job SEO chính')
     } catch (err) {
       toast.error(extractApiError(err, 'Không thể lưu cấu hình SEO'))
@@ -253,15 +486,19 @@ export function useSeoDashboard() {
   }
 
   async function triggerRun(mode: 'SYNC_ONLY' | 'SYNC_AND_OPTIMIZE') {
+    const activeSiteId = selectedSiteIdRef.current
+    if (activeSiteId === null) return
     setBusyAction(mode)
     try {
-      const res = await seoApi.startRun(mode)
+      const res = await seoApi.startRun(mode, activeSiteId)
       toast.success(
         mode === 'SYNC_ONLY'
           ? `Đã khởi chạy đồng bộ GSC (Run #${res.data.runId})`
           : `Đã khởi chạy phân tích & tối ưu (Run #${res.data.runId} · ${res.data.dryRun ? 'Dry-Run' : 'Live'})`,
       )
-      await loadAll(days, res.data.runId)
+      if (selectedSiteIdRef.current === activeSiteId) {
+        await loadAll(days, res.data.runId, activeSiteId)
+      }
     } catch (err) {
       toast.error(extractApiError(err, 'Không thể khởi chạy đợt SEO'))
     } finally {
@@ -270,26 +507,39 @@ export function useSeoDashboard() {
   }
 
   async function selectRun(id: number) {
+    const activeSiteId = selectedSiteIdRef.current
+    const seqSnapshot = requestSeqRef.current
     setSelectedRunId(id)
     try {
       const detail = await seoApi.getRun(id)
+      if (!mountedRef.current || requestSeqRef.current !== seqSnapshot || selectedSiteIdRef.current !== activeSiteId) {
+        return
+      }
       setRunDetail(detail.data)
     } catch (err) {
-      toast.error(extractApiError(err, 'Không thể tải chi tiết đợt chạy'))
+      if (mountedRef.current && requestSeqRef.current === seqSnapshot && selectedSiteIdRef.current === activeSiteId) {
+        toast.error(extractApiError(err, 'Không thể tải chi tiết đợt chạy'))
+      }
     }
   }
 
   async function openLogsDrawer(task: SeoUrlTask) {
+    const seqSnapshot = requestSeqRef.current
     setLogDrawerTask(task)
     setLoadingLogs(true)
     setTaskLogs([])
     try {
       const res = await seoApi.getTaskLogs(task.id)
+      if (!mountedRef.current || requestSeqRef.current !== seqSnapshot) return
       setTaskLogs(res.data)
     } catch (err) {
-      toast.error(extractApiError(err, 'Không thể tải log chi tiết'))
+      if (mountedRef.current && requestSeqRef.current === seqSnapshot) {
+        toast.error(extractApiError(err, 'Không thể tải log chi tiết'))
+      }
     } finally {
-      setLoadingLogs(false)
+      if (mountedRef.current && requestSeqRef.current === seqSnapshot) {
+        setLoadingLogs(false)
+      }
     }
   }
 
@@ -301,45 +551,61 @@ export function useSeoDashboard() {
     faqHtml: string
   }) {
     if (!selectedTask) return
+    const activeSiteId = selectedSiteIdRef.current
     setBusyAction('approve')
     setModalError('')
     try {
       await seoApi.approveTask(selectedTask.id, overrides)
       toast.success(`Đã áp dụng tối ưu cho ${selectedTask.url} và xóa LiteSpeed Cache`)
-      setSelectedTask(null)
-      await loadAll(days, selectedRunId)
+      if (selectedSiteIdRef.current === activeSiteId) {
+        setSelectedTask(null)
+        await loadAll(days, selectedRunId, activeSiteId)
+      }
     } catch (err) {
+      if (!mountedRef.current || selectedSiteIdRef.current !== activeSiteId) return
       const msg = extractApiError(err, 'Không thể áp dụng lên WordPress')
       setModalError(msg)
       toast.error(msg)
     } finally {
-      setBusyAction(null)
+      if (mountedRef.current) {
+        setBusyAction(null)
+      }
     }
   }
 
   async function handleReject() {
     if (!selectedTask) return
+    const activeSiteId = selectedSiteIdRef.current
     setBusyAction('reject')
+    setModalError('')
     try {
       await seoApi.rejectTask(selectedTask.id)
       toast.success(`Đã bỏ qua đề xuất cho ${selectedTask.url}`)
-      setSelectedTask(null)
-      await loadAll(days, selectedRunId)
+      if (selectedSiteIdRef.current === activeSiteId) {
+        setSelectedTask(null)
+        await loadAll(days, selectedRunId, activeSiteId)
+      }
     } catch (err) {
+      if (!mountedRef.current || selectedSiteIdRef.current !== activeSiteId) return
       const msg = extractApiError(err, 'Không thể bỏ qua đề xuất')
       setModalError(msg)
       toast.error(msg)
     } finally {
-      setBusyAction(null)
+      if (mountedRef.current) {
+        setBusyAction(null)
+      }
     }
   }
 
   async function handleRetry(task: SeoUrlTask) {
+    const activeSiteId = selectedSiteIdRef.current
     setBusyAction(`retry-${task.id}`)
     try {
       await seoApi.retryTask(task.id)
       toast.success(`Đã đưa ${task.url} vào hàng chạy lại`)
-      await loadAll(days, selectedRunId)
+      if (selectedSiteIdRef.current === activeSiteId) {
+        await loadAll(days, selectedRunId, activeSiteId)
+      }
     } catch (err) {
       toast.error(extractApiError(err, 'Không thể chạy lại URL này'))
     } finally {
@@ -349,12 +615,15 @@ export function useSeoDashboard() {
 
   async function confirmRollback() {
     if (!rollbackTarget) return
+    const activeSiteId = selectedSiteIdRef.current
     setBusyAction(`rollback-${rollbackTarget.id}`)
     try {
       await seoApi.rollbackHistory(rollbackTarget.id)
       toast.success(`Đã Rollback #${rollbackTarget.wpPostId} về nguyên bản và xóa LiteSpeed Cache`)
-      setRollbackTarget(null)
-      await loadAll(days, selectedRunId)
+      if (selectedSiteIdRef.current === activeSiteId) {
+        setRollbackTarget(null)
+        await loadAll(days, selectedRunId, activeSiteId)
+      }
     } catch (err) {
       toast.error(extractApiError(err, 'Rollback thất bại'))
     } finally {
@@ -363,6 +632,11 @@ export function useSeoDashboard() {
   }
 
   return {
+    sites,
+    selectedSiteId,
+    selectedSite,
+    selectSite,
+    reloadSites,
     days,
     loading,
     configRes,

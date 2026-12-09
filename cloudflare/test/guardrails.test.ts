@@ -39,6 +39,13 @@ describe('URL normalization & unsupported filtering', () => {
     expect(isUnsupportedSeoUrl('https://ihomestore.vn/ecovacs-deebot-t30-pro/')).toBe(false)
     expect(isUnsupportedSeoUrl('https://ihomestore.vn/top-robot-hut-bui/')).toBe(false)
   })
+
+  it('blocks extra per-site excluded prefixes while ignoring empty or root prefixes', () => {
+    expect(isUnsupportedSeoUrl('https://bepxanh.vn/promo/tet-2026/', ['/promo'])).toBe(true)
+    expect(isUnsupportedSeoUrl('https://bepxanh.vn/landing-cu', ['/landing-cu/'])).toBe(true)
+    expect(isUnsupportedSeoUrl('https://bepxanh.vn/khuyen-mai/hot/', ['khuyen-mai'])).toBe(true)
+    expect(isUnsupportedSeoUrl('https://bepxanh.vn/bep-tu-bosch/', ['/promo', '', '/'])).toBe(false)
+  })
 })
 
 describe('Flatsome and FAQ detectors', () => {
@@ -115,9 +122,14 @@ describe('validateSeoProposal', () => {
         confidence_score: 72,
       },
       minConfidenceScore: 80,
+      brandProfile: {
+        allowedHotlines: ['0905663883'],
+        enabledPostTypes: ['post', 'product'],
+      },
     })
     expect(res.passed).toBe(false)
     expect(res.issues.length).toBeGreaterThanOrEqual(5)
+    expect(res.issues.some((i) => i.includes('0988.111.222'))).toBe(true)
   })
 
   it('forces META_ONLY on product posts and Flatsome posts', () => {
@@ -166,6 +178,102 @@ describe('validateSeoProposal', () => {
     expect(defaultRes.passed).toBe(true)
     expect(defaultRes.effectiveScope).toBe('META_ONLY')
   })
+
+  it('enforces per-site allowedHotlines when configured and skips hotline rejection when empty', () => {
+    const allowedHotlineProposal: SeoAiProposal = {
+      ...VALID_PROPOSAL,
+      new_rank_math_title: 'Đánh giá bếp từ đôi chính hãng tại Bếp Xanh',
+      new_rank_math_description:
+        'So sánh các dòng bếp từ đôi tiết kiệm điện, hướng dẫn chọn mua theo nhu cầu và tư vấn nhanh qua hotline 0911.222.333 tại Bếp Xanh.',
+    }
+    const okRes = validateSeoProposal({
+      postType: 'post',
+      hasFlatsome: false,
+      hasExistingFaq: false,
+      focusKeyword: 'bếp từ đôi',
+      proposal: allowedHotlineProposal,
+      minConfidenceScore: 80,
+      brandProfile: {
+        allowedHotlines: ['0911222333'],
+        enabledPostTypes: ['post', 'product'],
+      },
+    })
+    expect(okRes.passed).toBe(true)
+    expect(okRes.issues).toEqual([])
+
+    const legacyHotlineProposal: SeoAiProposal = {
+      ...VALID_PROPOSAL,
+      new_rank_math_title: 'Đánh giá bếp từ đôi chính hãng tại Bếp Xanh',
+      new_rank_math_description:
+        'So sánh các dòng bếp từ đôi tiết kiệm điện, hướng dẫn chọn mua theo nhu cầu và tư vấn nhanh qua hotline 0905.663.883 tại Bếp Xanh.',
+    }
+    const blockedRes = validateSeoProposal({
+      postType: 'post',
+      hasFlatsome: false,
+      hasExistingFaq: false,
+      focusKeyword: 'bếp từ đôi',
+      proposal: legacyHotlineProposal,
+      minConfidenceScore: 80,
+      brandProfile: {
+        allowedHotlines: ['0911222333'],
+        enabledPostTypes: ['post', 'product'],
+      },
+    })
+    expect(blockedRes.passed).toBe(false)
+    expect(blockedRes.issues.some((i) => i.includes('0905.663.883') && i.includes('0911222333'))).toBe(true)
+
+    const emptyAllowedRes = validateSeoProposal({
+      postType: 'post',
+      hasFlatsome: false,
+      hasExistingFaq: false,
+      focusKeyword: 'bếp từ đôi',
+      proposal: legacyHotlineProposal,
+      minConfidenceScore: 80,
+      brandProfile: {
+        allowedHotlines: [],
+        enabledPostTypes: ['post', 'product'],
+      },
+    })
+    expect(emptyAllowedRes.passed).toBe(true)
+    expect(emptyAllowedRes.issues).toEqual([])
+  })
+
+  it('locks Flatsome page postType to META_ONLY while allowing FAQ on plain page', () => {
+    const withFaq: SeoAiProposal = {
+      ...VALID_PROPOSAL,
+      action_scope: 'META_AND_FAQ',
+      suggested_faq_html: '<h2>Câu hỏi thường gặp</h2><h3>Có bảo hành không?</h3><p>Bảo hành 24 tháng.</p>',
+    }
+    const flatsomePageRes = validateSeoProposal({
+      postType: 'page',
+      hasFlatsome: true,
+      hasExistingFaq: false,
+      focusKeyword: 'máy tăm nước',
+      proposal: withFaq,
+      minConfidenceScore: 80,
+      brandProfile: {
+        allowedHotlines: [],
+        enabledPostTypes: ['post', 'page'],
+      },
+    })
+    expect(flatsomePageRes.passed).toBe(true)
+    expect(flatsomePageRes.effectiveScope).toBe('META_ONLY')
+
+    const plainPageRes = validateSeoProposal({
+      postType: 'page',
+      hasFlatsome: false,
+      hasExistingFaq: false,
+      focusKeyword: 'máy tăm nước',
+      proposal: withFaq,
+      minConfidenceScore: 80,
+      brandProfile: {
+        allowedHotlines: [],
+        enabledPostTypes: ['post', 'page'],
+      },
+    })
+    expect(plainPageRes.passed).toBe(true)
+    expect(plainPageRes.effectiveScope).toBe('META_AND_FAQ')
+  })
 })
 
 describe('mergeFaqIntoContent', () => {
@@ -175,8 +283,8 @@ describe('mergeFaqIntoContent', () => {
     const baseHtml = '<p>Mở bài</p><img src="/a.jpg" alt="Robot hút bụi" /><a href="https://ihomestore.vn/sua-robot-hut-bui/">Sửa robot</a>'
     const merged = mergeFaqIntoContent(baseHtml, faq, 'append')
     expect(merged).toContain(baseHtml)
-    expect(merged).toContain('<!-- ihome-seo-faq:start -->')
-    expect(merged).toContain('<!-- ihome-seo-faq:end -->')
+    expect(merged).toContain('<!-- auto-seo-faq:start -->')
+    expect(merged).toContain('<!-- auto-seo-faq:end -->')
     expect(merged).toContain(faq)
   })
 
@@ -196,12 +304,23 @@ describe('mergeFaqIntoContent', () => {
     expect(merged).toContain('https://ihomestore.vn/he-thong-cua-hang/')
   })
 
-  it('replaces previously marker-wrapped FAQ cleanly', () => {
-    const existing = `<p>Body</p>\n<!-- ihome-seo-faq:start -->\n<h2>Câu hỏi thường gặp</h2><p>Cũ</p>\n<!-- ihome-seo-faq:end -->\n<p>Footer</p>`
-    const merged = mergeFaqIntoContent(existing, faq, 'replace')
-    expect(merged).toContain('Nên chọn lực hút bao nhiêu?')
-    expect(merged).not.toContain('<p>Cũ</p>')
-    expect(merged).toContain('<p>Footer</p>')
+  it('replaces previously marker-wrapped FAQ cleanly for both legacy and new markers', () => {
+    const existingLegacy = `<p>Body</p>\n<!-- ihome-seo-faq:start -->\n<h2>Câu hỏi thường gặp</h2><p>Cũ</p>\n<!-- ihome-seo-faq:end -->\n<p>Footer</p>`
+    const mergedLegacy = mergeFaqIntoContent(existingLegacy, faq, 'replace')
+    expect(mergedLegacy).toContain('Nên chọn lực hút bao nhiêu?')
+    expect(mergedLegacy).not.toContain('<p>Cũ</p>')
+    expect(mergedLegacy).not.toContain('<!-- ihome-seo-faq:start -->')
+    expect(mergedLegacy).toContain('<!-- auto-seo-faq:start -->')
+    expect(mergedLegacy).toContain('<!-- auto-seo-faq:end -->')
+    expect(mergedLegacy).toContain('<p>Footer</p>')
+
+    const existingNew = `<p>Body</p>\n<!-- auto-seo-faq:start -->\n<h2>Câu hỏi thường gặp</h2><p>Cũ mới</p>\n<!-- auto-seo-faq:end -->\n<p>Footer</p>`
+    const mergedNew = mergeFaqIntoContent(existingNew, faq, 'replace')
+    expect(mergedNew).toContain('Nên chọn lực hút bao nhiêu?')
+    expect(mergedNew).not.toContain('<p>Cũ mới</p>')
+    expect(mergedNew).toContain('<!-- auto-seo-faq:start -->')
+    expect(mergedNew).toContain('<!-- auto-seo-faq:end -->')
+    expect(mergedNew).toContain('<p>Footer</p>')
   })
 
   it('preserves preceding H2 sections, handles NFD FAQ headings, and avoids $ replacement corruption', () => {

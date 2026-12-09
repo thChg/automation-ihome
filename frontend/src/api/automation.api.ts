@@ -6,6 +6,7 @@ export type ScheduleType = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'CRON'
 
 export type AutomationJob = {
   id: number
+  siteId?: number | null
   name: string
   description: string | null
   jobType: JobType
@@ -52,6 +53,7 @@ export type DashboardSummary = {
 }
 
 export type CreateAutomationJob = {
+  siteId?: number | null
   name: string
   description?: string
   jobType: JobType

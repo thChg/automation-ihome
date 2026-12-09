@@ -2,6 +2,7 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloud
 import { HTTPException } from 'hono/http-exception'
 import { requestAiChatJson } from './ai-client'
 import { integrationCredentials, googleAccessToken } from './integrations'
+import { getSeoSiteById, getSiteWordPressCredentials, resolveSeoSite, type SeoSiteRecord } from './seo/sites'
 import { recordTrackedArticle } from './seo/tracked-articles'
 import { McpWordPressSeoAdapter } from './seo/wp-adapter'
 import type { CloudflareEnv } from './types'
@@ -10,6 +11,7 @@ interface ExecutionRow {
   id: number
   execution_id: string
   job_id: number
+  site_id: number | null
   status: string
   job_type: string
   job_config: string
@@ -17,6 +19,7 @@ interface ExecutionRow {
 }
 
 interface SeoConfig {
+  siteId?: number
   spreadsheetId: string
   sheetName: string
   keywordColumn: string
@@ -30,6 +33,12 @@ interface SeoConfig {
   articleLength?: string
   publicationMode?: 'DRAFT' | 'PUBLISH'
   internalLinks?: Array<{ label: string; url: string }>
+}
+
+interface WordPressCredentials {
+  siteUrl: string
+  username: string
+  applicationPassword: string
 }
 
 interface GeneratedArticle {
@@ -67,13 +76,62 @@ async function updateExecution(
 
 async function getExecution(env: CloudflareEnv, executionId: number): Promise<ExecutionRow> {
   const row = await env.DB.prepare(`
-    SELECT e.id, e.execution_id, e.job_id, e.status, j.job_type, j.job_config, j.retry_limit
+    SELECT e.id, e.execution_id, e.job_id, j.site_id, e.status, j.job_type, j.job_config, j.retry_limit
     FROM automation_executions e
     JOIN automation_jobs j ON j.id = e.job_id
     WHERE e.id = ?
   `).bind(executionId).first<ExecutionRow>()
   if (!row) throw new HTTPException(404, { message: 'Execution or job not found' })
   return row
+}
+
+function parsePositiveSiteId(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim())
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
+async function resolveTargetSiteAndCredentials(
+  env: CloudflareEnv,
+  requestedSiteId: number | null,
+): Promise<{ site: SeoSiteRecord | null; credentials: WordPressCredentials }> {
+  if (requestedSiteId !== null) {
+    const site = await getSeoSiteById(env.DB, requestedSiteId)
+    if (!site || site.status !== 'ACTIVE') {
+      throw new Error(`SEO site ${requestedSiteId} not found or inactive`)
+    }
+    const credentials = await getSiteWordPressCredentials(env, site.id)
+    if (!credentials) {
+      throw new Error('WordPress integration is not connected')
+    }
+    return { site, credentials }
+  }
+
+  let site: SeoSiteRecord | null = null
+  try {
+    site = await resolveSeoSite(env.DB)
+  } catch (error) {
+    if (!(error instanceof HTTPException && error.status === 404)) {
+      throw error
+    }
+    site = null
+  }
+
+  if (site) {
+    const siteCredentials = await getSiteWordPressCredentials(env, site.id)
+    if (siteCredentials) {
+      return { site, credentials: siteCredentials }
+    }
+  }
+
+  const fallbackCredentials = await integrationCredentials<WordPressCredentials>(env, 'WORDPRESS')
+  if (!fallbackCredentials?.siteUrl || !fallbackCredentials.username || !fallbackCredentials.applicationPassword) {
+    throw new Error('WordPress integration is not connected')
+  }
+  return { site, credentials: fallbackCredentials }
 }
 
 function columnLetter(index: number): string {
@@ -188,21 +246,18 @@ async function syncRankMathSeoMeta(
 }
 
 async function createWordPressPost(
-  env: CloudflareEnv,
+  target: { site: SeoSiteRecord | null; credentials: WordPressCredentials },
   executionId: string,
   rowNumber: number,
   keyword: string,
   article: GeneratedArticle,
   config: SeoConfig,
 ): Promise<{ id: number; url: string }> {
-  const credentials = await integrationCredentials<{
-    siteUrl: string
-    username: string
-    applicationPassword: string
-  }>(env, 'WORDPRESS')
-  if (!credentials) throw new Error('WordPress integration is not connected')
+  const { site, credentials } = target
   const base = new URL(credentials.siteUrl)
-  const slug = `ihome-${executionId}-${rowNumber}`.toLowerCase().replace(/[^a-z0-9-]/g, '-')
+  const rawSlugPrefix = site?.brandProfile.slugPrefix?.trim() || 'ihome'
+  const slugPrefix = rawSlugPrefix.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'ihome'
+  const slug = `${slugPrefix}-${executionId}-${rowNumber}`.toLowerCase().replace(/[^a-z0-9-]/g, '-')
   const authorization = `Basic ${btoa(`${credentials.username}:${credentials.applicationPassword}`)}`
   const postsUrl = `${base.origin}/wp-json/wp/v2/posts`
 
@@ -250,7 +305,9 @@ async function createWordPressPost(
       const linksHtml = missingLinks
         .map((link) => `<li><a href="${escapeHtml(link.url)}">${escapeHtml(link.label)}</a></li>`)
         .join('')
-      content += `\n<h2>Xem thêm tại iHome Store</h2>\n<ul>${linksHtml}</ul>`
+      const brandName = site ? site.brandProfile.brandName.trim() : 'iHome Store'
+      const internalLinksHeading = brandName ? `<h2>Xem thêm tại ${escapeHtml(brandName)}</h2>` : '<h2>Xem thêm</h2>'
+      content += `\n${internalLinksHeading}\n<ul>${linksHtml}</ul>`
     }
   }
 
@@ -279,7 +336,15 @@ async function createWordPressPost(
   const post = await response.json() as { id?: number; link?: string }
   if (!post.link || !post.id) throw new Error('WordPress returned no post ID or URL')
 
-  await syncRankMathSeoMeta(new McpWordPressSeoAdapter(credentials), post.id, keyword, article)
+  await syncRankMathSeoMeta(
+    new McpWordPressSeoAdapter(credentials, {
+      mcpNamespace: site?.brandProfile.mcpNamespace,
+      enabledPostTypes: site?.brandProfile.enabledPostTypes,
+    }),
+    post.id,
+    keyword,
+    article,
+  )
   return { id: post.id, url: post.link }
 }
 
@@ -287,6 +352,7 @@ export class SeoArticleWorkflow extends WorkflowEntrypoint<CloudflareEnv, { exec
   async run(event: WorkflowEvent<{ executionId: number }>, step: WorkflowStep): Promise<void> {
     const execution = await step.do('load-execution', () => getExecution(this.env, event.payload.executionId))
     const config = JSON.parse(execution.job_config) as SeoConfig
+    const requestedSiteId = parsePositiveSiteId(execution.site_id) ?? parsePositiveSiteId(config.siteId)
     const retryOptions = {
       retries: {
         limit: execution.retry_limit,
@@ -339,9 +405,11 @@ export class SeoArticleWorkflow extends WorkflowEntrypoint<CloudflareEnv, { exec
               : ''
             const prompt = `${config.promptTemplate || 'Write an SEO article for the keyword.'}\nKeyword: ${keyword}\nLanguage: ${config.language || 'vi'}\nWriting style: ${config.writingStyle || 'professional'}\nArticle length: ${config.articleLength || '1500-2500 words'}${internalLinksHint}\nRequirements: seoTitle <= 60 chars containing the keyword; metaDescription 135-155 chars containing the keyword without '&'; include focusKeyword equal to the primary keyword.\nReturn JSON with seoTitle,h1,focusKeyword,sections,introduction,conclusion,metaDescription,seoKeywords,faq.`
             const article = await generateArticle(this.env, prompt)
-            const result = await createWordPressPost(this.env, execution.execution_id, sheetRow, keyword, article, config)
+            const targetSite = await resolveTargetSiteAndCredentials(this.env, requestedSiteId)
+            const result = await createWordPressPost(targetSite, execution.execution_id, sheetRow, keyword, article, config)
             try {
               await recordTrackedArticle(this.env.DB, {
+                siteId: targetSite.site?.id ?? null,
                 executionId: execution.id,
                 wpPostId: result.id,
                 url: result.url,

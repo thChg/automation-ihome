@@ -1,4 +1,6 @@
-import { FileText, History, Play, RefreshCw, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { FileText, Globe, History, Play, Plus, RefreshCw, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { useState } from 'react'
+import type { SeoSite } from '../../api'
 import {
   Badge,
   Button,
@@ -6,7 +8,13 @@ import {
   CardContent,
   CardHeader,
   ConfirmDialog,
+  EmptyState,
   PageHeader,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Switch,
   Tabs,
   TabsContent,
@@ -20,6 +28,7 @@ import { SeoHistoryTable } from './SeoHistoryTable'
 import { SeoKpiCards } from './SeoKpiCards'
 import { SeoQuickSettingsSheet } from './SeoQuickSettingsSheet'
 import { SeoLiveRunBanner, SeoRunMonitor } from './SeoRunMonitor'
+import { SeoSiteManagerSheet } from './SeoSiteManagerSheet'
 import { SeoTaskLogsSheet } from './SeoTaskLogsSheet'
 import { SeoTasksTable } from './SeoTasksTable'
 import { SeoTrackedArticlesTable } from './SeoTrackedArticlesTable'
@@ -28,6 +37,11 @@ import { useSeoDashboard } from './useSeoDashboard'
 
 export function SeoDashboardPage() {
   const {
+    sites,
+    selectedSiteId,
+    selectedSite,
+    selectSite,
+    reloadSites,
     days,
     loading,
     configRes,
@@ -84,17 +98,60 @@ export function SeoDashboardPage() {
     handleRetry,
     confirmRollback,
   } = useSeoDashboard()
+  const [siteSheetOpen, setSiteSheetOpen] = useState(false)
+  const [editingSite, setEditingSite] = useState<SeoSite | null>(null)
   const cfg = configRes?.config
   const impact = overview?.impactSummary
+
+  function openCreateSiteSheet() {
+    setEditingSite(null)
+    setSiteSheetOpen(true)
+  }
+
+  function openEditSiteSheet(targetSite: SeoSite) {
+    setEditingSite(targetSite)
+    setSiteSheetOpen(true)
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={overview?.siteUrl || cfg?.siteUrl || 'Chưa chọn Search Console Property'}
+        eyebrow={selectedSite?.gscSiteUrl || overview?.siteUrl || cfg?.siteUrl || 'Chưa chọn Search Console Property'}
         title="SEO Performance & Auto-Optimization"
         description="Phân tích Google Search Console, tối ưu Rank Math an toàn và đo hiệu quả sau 28 ngày"
         actions={
           <>
+            {sites.length > 0 && (
+              <Select
+                value={selectedSiteId !== null ? String(selectedSiteId) : undefined}
+                onValueChange={(value) => void selectSite(Number(value))}
+              >
+                <SelectTrigger className="w-[210px]" aria-label="Chọn website SEO">
+                  <SelectValue placeholder="Chọn website SEO" />
+                </SelectTrigger>
+                <SelectContent>
+                  {sites.map((site) => (
+                    <SelectItem key={site.id} value={String(site.id)}>
+                      {site.name}
+                      {site.isDefault ? ' (Mặc định)' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+
+            {selectedSite && (
+              <Button variant="outline" onClick={() => openEditSiteSheet(selectedSite)}>
+                <Globe className="h-4 w-4" />
+                Quản lý site
+              </Button>
+            )}
+
+            <Button variant="outline" onClick={openCreateSiteSheet}>
+              <Plus className="h-4 w-4" />
+              Thêm site
+            </Button>
+
             {cfg && (
               <div
                 className={cn(
@@ -120,6 +177,7 @@ export function SeoDashboardPage() {
               size="icon"
               aria-label="Cài đặt Job SEO"
               title="Cài đặt nhanh Job SEO"
+              disabled={!selectedSiteId}
               onClick={openSettingsDrawer}
             >
               <SlidersHorizontal className="h-4 w-4" />
@@ -128,7 +186,7 @@ export function SeoDashboardPage() {
             <Button
               variant="outline"
               loading={busyAction === 'SYNC_ONLY'}
-              disabled={isRunning || busyAction !== null}
+              disabled={!selectedSiteId || isRunning || busyAction !== null}
               onClick={() => void triggerRun('SYNC_ONLY')}
             >
               <RefreshCw className="h-4 w-4" />
@@ -137,7 +195,7 @@ export function SeoDashboardPage() {
 
             <Button
               loading={busyAction === 'SYNC_AND_OPTIMIZE' || isRunning}
-              disabled={busyAction !== null && busyAction !== 'SYNC_AND_OPTIMIZE'}
+              disabled={!selectedSiteId || (busyAction !== null && busyAction !== 'SYNC_AND_OPTIMIZE')}
               onClick={() => void triggerRun('SYNC_AND_OPTIMIZE')}
             >
               <Play className="h-4 w-4" />
@@ -147,24 +205,38 @@ export function SeoDashboardPage() {
         }
       />
 
-      {activeBannerRun && (
-        <SeoLiveRunBanner
-          run={activeBannerRun}
-          cancelling={busyAction === `cancel-${activeBannerRun.id}`}
-          onCancel={() => setCancelTargetRun(activeBannerRun)}
-          onJumpToMonitor={jumpToMonitor}
+      {!loading && sites.length === 0 ? (
+        <EmptyState
+          icon={<Globe className="h-5 w-5" />}
+          title="Chưa có website SEO nào"
+          description="Thêm website đầu tiên, gắn Search Console Property và kết nối WordPress để bắt đầu theo dõi hiệu suất và tối ưu SEO tự động."
+          action={
+            <Button onClick={openCreateSiteSheet}>
+              <Plus className="h-4 w-4" />
+              Thêm website
+            </Button>
+          }
         />
-      )}
+      ) : (
+        <>
+          {activeBannerRun && (
+            <SeoLiveRunBanner
+              run={activeBannerRun}
+              cancelling={busyAction === `cancel-${activeBannerRun.id}`}
+              onCancel={() => setCancelTargetRun(activeBannerRun)}
+              onJumpToMonitor={jumpToMonitor}
+            />
+          )}
 
-      <SeoKpiCards loading={loading} days={days} kpis={overview?.kpis} />
+          <SeoKpiCards loading={loading} days={days} kpis={overview?.kpis} />
 
-      <SeoTrendChart
-        series={overview?.dailySeries || []}
-        days={days}
-        onChangeDays={(next) => void handleChangeDays(next)}
-      />
+          <SeoTrendChart
+            series={overview?.dailySeries || []}
+            days={days}
+            onChangeDays={(next) => void handleChangeDays(next)}
+          />
 
-      <div ref={monitorSectionRef}>
+          <div ref={monitorSectionRef}>
         <Card>
           <CardHeader className="gap-4 border-b border-border pb-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -245,7 +317,28 @@ export function SeoDashboardPage() {
             </Tabs>
           </CardContent>
         </Card>
-      </div>
+          </div>
+        </>
+      )}
+
+      <SeoSiteManagerSheet
+        open={siteSheetOpen}
+        onOpenChange={setSiteSheetOpen}
+        site={editingSite}
+        canDelete={sites.length > 1}
+        onSaved={async (saved) => {
+          setSiteSheetOpen(false)
+          await reloadSites(saved.id)
+        }}
+        onWpSaved={async (saved) => {
+          setEditingSite((prev) => (prev && prev.id === saved.id ? saved : prev))
+          await reloadSites(saved.id)
+        }}
+        onDeleted={async () => {
+          setSiteSheetOpen(false)
+          await reloadSites()
+        }}
+      />
 
       <SeoQuickSettingsSheet
         open={settingsOpen}
@@ -274,9 +367,13 @@ export function SeoDashboardPage() {
       {selectedTask && (
         <SeoDiffModal
           task={selectedTask}
+          siteWpUrl={selectedSite?.wpSiteUrl}
           busy={busyAction === 'approve' || busyAction === 'reject'}
           error={modalError}
-          onClose={() => setSelectedTask(null)}
+          onClose={() => {
+            setModalError('')
+            setSelectedTask(null)
+          }}
           onApprove={(overrides) => void handleApprove(overrides)}
           onReject={() => void handleReject()}
         />

@@ -1,6 +1,6 @@
 import { RefreshCw } from 'lucide-react'
 import { useEffect, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
-import { automationApi } from '../../api'
+import { automationApi, seoApi, type SeoSite } from '../../api'
 import {
   Button,
   Input,
@@ -12,7 +12,7 @@ import {
   SelectValue,
   Textarea,
 } from '../../components/ui'
-import type { JobDraft } from './jobDraft'
+import { resolveDefaultJobSiteId, type JobDraft } from './jobDraft'
 
 export type { JobDraft } from './jobDraft'
 
@@ -40,6 +40,40 @@ export function JobDraftForm({
   const [zaloGroups, setZaloGroups] = useState<Array<{ groupId: string; name: string }>>([])
   const [zaloGroupsError, setZaloGroupsError] = useState('')
   const [loadingGroups, setLoadingGroups] = useState(false)
+  const [sites, setSites] = useState<SeoSite[]>([])
+  const [sitesError, setSitesError] = useState('')
+  const [loadingSites, setLoadingSites] = useState(false)
+
+  useEffect(() => {
+    if (draft.jobType !== 'SEO_ARTICLE_GENERATION') return
+
+    let active = true
+    async function loadSeoSites() {
+      setLoadingSites(true)
+      try {
+        const response = await seoApi.listSites()
+        if (active) {
+          setSites(response.data)
+          setSitesError('')
+          if (!readOnly && response.data.length > 0) {
+            setDraft((current) => {
+              const resolved = resolveDefaultJobSiteId(current.siteId, response.data)
+              return resolved === current.siteId ? current : { ...current, siteId: resolved }
+            })
+          }
+        }
+      } catch {
+        if (active) setSitesError('Không thể tải danh sách website SEO')
+      } finally {
+        if (active) setLoadingSites(false)
+      }
+    }
+
+    void loadSeoSites()
+    return () => {
+      active = false
+    }
+  }, [draft.jobType, readOnly, setDraft])
 
   useEffect(() => {
     if (readOnly || draft.jobType !== 'ZALO_MESSAGING') return
@@ -196,6 +230,34 @@ export function JobDraftForm({
         <section className="space-y-4 rounded-lg border border-border bg-muted/20 p-4">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Cấu hình Google Sheets &amp; Xuất bản</h3>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label>Website đích</Label>
+              <Select
+                disabled={readOnly || loadingSites}
+                value={draft.siteId || undefined}
+                onValueChange={(value) => setDraft((current) => ({ ...current, siteId: value }))}
+              >
+                <SelectTrigger aria-label="Website đích">
+                  <SelectValue
+                    placeholder={
+                      loadingSites
+                        ? 'Đang tải danh sách website...'
+                        : 'Chọn website đích (mặc định nếu bỏ trống)'
+                    }
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  {sites.map((site) => (
+                    <SelectItem key={site.id} value={String(site.id)}>
+                      {site.name}
+                      {site.isDefault ? ' (Mặc định)' : ''}
+                      {site.wpSiteUrl ? ` · ${site.wpSiteUrl}` : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {sitesError && <p className="text-xs text-destructive">{sitesError}</p>}
+            </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="job-sheet-id">Google Spreadsheet ID</Label>
               <Input

@@ -5,6 +5,15 @@ import { json, nowIso, serializeRow } from '../db'
 import { encodeBase64Url, parseDbJson, readJson, requiredString } from '../http'
 import { googleAccessToken, integrationCredentials, saveIntegration, saveRotatedCredentials } from '../integrations'
 import { listGscSites } from '../seo/gsc'
+import {
+  ensureDefaultSeoSite,
+  resolveSeoSite,
+  saveSiteWordPressCredentials,
+  syncSiteGscJobs,
+  updateSeoSite,
+  type SeoSiteRecord,
+} from '../seo/sites'
+import { verifyWordPressConnection } from '../seo/wp-adapter'
 import type { CloudflareEnv, JsonRecord } from '../types'
 import { sendZaloGroupTextMessage } from '../zalo'
 
@@ -28,6 +37,23 @@ integrationRoutes.get('/', async (context) => {
   return context.json(result.results.map(integrationPublic))
 })
 
+async function resolveOptionalExplicitSite(
+  db: D1Database,
+  rawSiteId: unknown,
+): Promise<SeoSiteRecord | null> {
+  if (rawSiteId === undefined || rawSiteId === null || (typeof rawSiteId === 'string' && rawSiteId.trim() === '')) {
+    return null
+  }
+  if (typeof rawSiteId !== 'number' && typeof rawSiteId !== 'string') {
+    throw new HTTPException(400, { message: 'siteId không hợp lệ' })
+  }
+  const site = await resolveSeoSite(db, rawSiteId)
+  if (site.status !== 'ACTIVE') {
+    throw new HTTPException(404, { message: 'Không tìm thấy website SEO' })
+  }
+  return site
+}
+
 integrationRoutes.post('/:type/wordpress', async (context) => {
   const type = context.req.param('type')
   if (type !== 'wordpress') throw new HTTPException(400, { message: 'Unsupported integration type' })
@@ -35,25 +61,40 @@ integrationRoutes.post('/:type/wordpress', async (context) => {
   const siteUrl = requiredString(body.siteUrl, 'siteUrl')
   const username = requiredString(body.username, 'username')
   const applicationPassword = requiredString(body.applicationPassword, 'applicationPassword')
-  const base = new URL(siteUrl)
-  if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) {
-    throw new HTTPException(400, { message: 'Invalid WordPress site URL' })
+
+  const rawSiteId = context.req.query('siteId') || body.siteId
+  const explicitSite = await resolveOptionalExplicitSite(context.env.DB, rawSiteId)
+
+  await verifyWordPressConnection({ siteUrl, username, applicationPassword })
+
+  const userId = context.get('user').id
+  if (!explicitSite || explicitSite.isDefault) {
+    const saved = await saveIntegration(
+      context.env,
+      userId,
+      'WORDPRESS',
+      typeof body.name === 'string' ? body.name : 'WordPress',
+      { siteUrl, username },
+      { siteUrl, username, applicationPassword },
+    )
+    const targetSite = explicitSite ?? await ensureDefaultSeoSite(context.env, userId)
+    await saveSiteWordPressCredentials(context.env, targetSite.id, {
+      siteUrl,
+      username,
+      applicationPassword,
+    })
+    return context.json(saved)
   }
-  const auth = btoa(`${username}:${applicationPassword}`)
-  const response = await fetch(`${base.origin}/wp-json/wp/v2/posts?per_page=1`, {
-    headers: { authorization: `Basic ${auth}` },
-    signal: AbortSignal.timeout(15_000),
+
+  const updatedSite = await saveSiteWordPressCredentials(context.env, explicitSite.id, {
+    siteUrl,
+    username,
+    applicationPassword,
   })
-  if (!response.ok) throw new HTTPException(400, { message: 'WordPress connection test failed' })
-  const saved = await saveIntegration(
-    context.env,
-    context.get('user').id,
-    'WORDPRESS',
-    typeof body.name === 'string' ? body.name : 'WordPress',
-    { siteUrl, username },
-    { siteUrl, username, applicationPassword },
-  )
-  return context.json(saved)
+  return context.json({
+    ...updatedSite,
+    connected: updatedSite.wpStatus === 'CONNECTED',
+  })
 })
 
 integrationRoutes.post('/:type/ai', async (context) => {
@@ -161,31 +202,34 @@ integrationRoutes.get('/google/gsc-sites', async (context) => {
 integrationRoutes.post('/google/gsc-property', async (context) => {
   const body = await readJson(context)
   const siteUrl = requiredString(body.siteUrl, 'siteUrl')
-  const row = await getIntegrationRow(context.env, 'GOOGLE')
-  if (!row) throw new HTTPException(404, { message: 'Google integration is not configured' })
-  const currentConfig = typeof row.config === 'string' ? parseDbJson<JsonRecord>(row.config) : {}
-  const updated = await context.env.DB.prepare(`
-    UPDATE automation_integrations SET config = ?, updated_at = ?
-    WHERE integration_type = 'GOOGLE' RETURNING *
-  `).bind(json({ ...currentConfig, gscSiteUrl: siteUrl }), nowIso()).first<Record<string, unknown>>()
-  if (!updated) throw new HTTPException(404, { message: 'Google integration is not configured' })
+  const rawSiteId = context.req.query('siteId') || body.siteId
+  const explicitSite = await resolveOptionalExplicitSite(context.env.DB, rawSiteId)
+  const isDefaultTarget = !explicitSite || explicitSite.isDefault
 
-  const seoJobs = await context.env.DB.prepare(`
-    SELECT id, job_config FROM automation_jobs WHERE job_type = 'SEO_GSC_OPTIMIZATION'
-  `).all<{ id: number; job_config: string }>()
-  const ts = nowIso()
-  if (seoJobs.results.length > 0) {
-    await context.env.DB.batch(
-      seoJobs.results.map((job) => {
-        const jobCfg = parseDbJson<JsonRecord>(job.job_config)
-        return context.env.DB.prepare(`
-          UPDATE automation_jobs SET job_config = ?, updated_at = ? WHERE id = ?
-        `).bind(json({ ...jobCfg, siteUrl }), ts, job.id)
-      }),
-    )
+  const row = await getIntegrationRow(context.env, 'GOOGLE')
+  if (isDefaultTarget && !row) {
+    throw new HTTPException(404, { message: 'Google integration is not configured' })
   }
 
-  return context.json(integrationPublic(updated))
+  const userId = context.get('user').id
+  const targetSite = explicitSite ?? await ensureDefaultSeoSite(context.env, userId)
+  const updatedSite = await updateSeoSite(context.env, targetSite.id, { gscSiteUrl: siteUrl })
+  await syncSiteGscJobs(context.env.DB, updatedSite.id, siteUrl, updatedSite.isDefault)
+
+  if (!explicitSite || updatedSite.isDefault) {
+    const currentConfig = row && typeof row.config === 'string' ? parseDbJson<JsonRecord>(row.config) : {}
+    const updated = await context.env.DB.prepare(`
+      UPDATE automation_integrations SET config = ?, updated_at = ?
+      WHERE integration_type = 'GOOGLE' RETURNING *
+    `).bind(json({ ...currentConfig, gscSiteUrl: siteUrl }), nowIso()).first<Record<string, unknown>>()
+    if (!updated) throw new HTTPException(404, { message: 'Google integration is not configured' })
+    return context.json(integrationPublic(updated))
+  }
+
+  return context.json(row ? { ...integrationPublic(row), siteId: updatedSite.id, gscSiteUrl: siteUrl } : {
+    siteId: updatedSite.id,
+    gscSiteUrl: siteUrl,
+  })
 })
 
 integrationRoutes.post('/google/sheets', async (context) => {

@@ -1,3 +1,4 @@
+import type { SeoBrandProfile } from './sites'
 import type { SeoActionScope, SeoAiProposal, SeoPostType } from './types'
 
 const UNSUPPORTED_PREFIXES = [
@@ -22,11 +23,10 @@ const UNSUPPORTED_PREFIXES = [
 const FLATSOME_SHORTCODE_RE = /\[(section\b|ux_[a-z0-9_]*\b|row\b|col\b)/i
 const SINGLE_H2_RE = /<h2\b[^>]*>(?:(?!<\/?h2\b)[\s\S])*?<\/h2>/gi
 const FAQ_PHRASE_RE = /câu\s+hỏi\s+thường\s+gặp/i
-const FAQ_MARKER_START = '<!-- ihome-seo-faq:start -->'
-const FAQ_MARKER_END = '<!-- ihome-seo-faq:end -->'
-const FAQ_MARKER_BLOCK_RE = /<!--\s*ihome-seo-faq:start\s*-->[\s\S]*?<!--\s*ihome-seo-faq:end\s*-->/i
+const FAQ_MARKER_START = '<!-- auto-seo-faq:start -->'
+const FAQ_MARKER_END = '<!-- auto-seo-faq:end -->'
+const FAQ_MARKER_BLOCK_RE = /<!--\s*(auto-seo-faq|ihome-seo-faq):start\s*-->[\s\S]*?<!--\s*\1:end\s*-->/i
 const ALLOWED_FAQ_TAGS = new Set(['h2', 'h3', 'p', 'ul', 'li', 'strong', 'b', 'br'])
-const ALLOWED_HOTLINE_DIGITS = '0905663883'
 const PHONE_RE = /\b0\d{2,3}[.\-\s]?\d{3}[.\-\s]?\d{3,4}\b/g
 const FAKE_DISCOUNT_RE = /(?:giảm|sale|ưu\s*đãi)\s*(?:sốc\s*)?(?:đến\s*)?\d{1,2}\s*%/i
 const HTML_TAG_OR_ENTITY_RE = /<[^>]+>|&[a-z#0-9]+;/i
@@ -42,12 +42,18 @@ export function normalizeSeoUrl(rawUrl: string): string {
   return `${protocol}//${host}${pathname}`
 }
 
-export function isUnsupportedSeoUrl(rawUrl: string): boolean {
+export function isUnsupportedSeoUrl(rawUrl: string, extraExcludedPrefixes?: string[]): boolean {
   try {
     const parsed = new URL(normalizeSeoUrl(rawUrl))
     const pathLower = parsed.pathname.toLowerCase()
     if (pathLower === '/') return true
-    return UNSUPPORTED_PREFIXES.some((prefix) => pathLower === `${prefix}/` || pathLower.startsWith(prefix))
+    const normalizedExtra = (extraExcludedPrefixes || [])
+      .map((prefix) => String(prefix ?? '').trim().toLowerCase())
+      .filter(Boolean)
+      .map((prefix) => (prefix.startsWith('/') ? prefix : `/${prefix}`))
+      .filter((prefix) => prefix !== '/')
+    const prefixes = [...UNSUPPORTED_PREFIXES, ...normalizedExtra]
+    return prefixes.some((prefix) => pathLower === `${prefix}/` || pathLower.startsWith(prefix))
   } catch {
     return true
   }
@@ -92,12 +98,20 @@ function validateFaqHtml(faqHtml: string): string[] {
   return issues
 }
 
-function findDisallowedHotlines(text: string): string[] {
+function normalizePhoneDigits(value: string): string {
+  return value.replace(/\D/g, '')
+}
+
+function findDisallowedHotlines(text: string, allowedHotlines?: string[]): string[] {
+  const allowedDigits = new Set(
+    (allowedHotlines || []).map((item) => normalizePhoneDigits(item)).filter(Boolean),
+  )
+  if (allowedDigits.size === 0) return []
   const found: string[] = []
   const matches = text.match(PHONE_RE) || []
   for (const raw of matches) {
-    const digits = raw.replace(/\D/g, '')
-    if (digits !== ALLOWED_HOTLINE_DIGITS) {
+    const digits = normalizePhoneDigits(raw)
+    if (!allowedDigits.has(digits)) {
       found.push(raw)
     }
   }
@@ -112,6 +126,7 @@ export interface ValidateProposalInput {
   proposal: SeoAiProposal
   minConfidenceScore: number
   allowReplaceFaq?: boolean
+  brandProfile?: Pick<SeoBrandProfile, 'allowedHotlines'> & Partial<Pick<SeoBrandProfile, 'enabledPostTypes'>>
 }
 
 export interface ValidateProposalResult {
@@ -152,9 +167,11 @@ export function validateSeoProposal(input: ValidateProposalInput): ValidatePropo
   }
 
   const combinedText = `${title}\n${desc}\n${input.proposal.suggested_faq_html || ''}`
-  const badHotlines = findDisallowedHotlines(combinedText)
+  const allowedHotlines = input.brandProfile?.allowedHotlines
+  const badHotlines = findDisallowedHotlines(combinedText, allowedHotlines)
   if (badHotlines.length > 0) {
-    issues.push(`Phát hiện số hotline không hợp lệ (${badHotlines.join(', ')}); chỉ cho phép 0905.663.883`)
+    const allowedDisplay = (allowedHotlines || []).map((item) => item.trim()).filter(Boolean).join(', ')
+    issues.push(`Phát hiện số hotline không hợp lệ (${badHotlines.join(', ')}); chỉ cho phép ${allowedDisplay}`)
   }
   if (FAKE_DISCOUNT_RE.test(`${title}\n${desc}`)) {
     issues.push('Không được tự bịa khuyến mãi phần trăm cụ thể trong Title/Meta Description')

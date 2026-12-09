@@ -1,7 +1,7 @@
 export type SeoRunMode = 'SYNC_ONLY' | 'SYNC_AND_OPTIMIZE'
 export type SeoIssueType = 'LOW_CTR' | 'QUICK_WIN' | 'DECAY'
 export type SeoActionScope = 'META_ONLY' | 'META_AND_FAQ'
-export type SeoPostType = 'post' | 'product'
+export type SeoPostType = 'post' | 'product' | 'page'
 export type SeoTaskStatus =
   | 'QUEUED'
   | 'RUNNING'
@@ -85,6 +85,7 @@ export interface SeoRuleThresholds {
 }
 
 export interface SeoJobConfig {
+  siteId?: number
   siteUrl: string
   mode: SeoRunMode
   dryRun: boolean
@@ -182,7 +183,15 @@ export function parseSeoJobConfig(raw: unknown): SeoJobConfig {
   const rawGroups = Array.isArray(input.notifyZaloGroupIds) ? input.notifyZaloGroupIds : []
   const notifyZaloGroupIds = [...new Set(rawGroups.map((v) => String(v ?? '').trim()).filter(Boolean))]
 
+  const rawSiteId = typeof input.siteId === 'number'
+    ? input.siteId
+    : typeof input.siteId === 'string' && /^\d+$/.test(input.siteId.trim())
+      ? Number(input.siteId.trim())
+      : NaN
+  const siteId = Number.isSafeInteger(rawSiteId) && rawSiteId > 0 ? rawSiteId : undefined
+
   return {
+    ...(siteId !== undefined ? { siteId } : {}),
     siteUrl: typeof input.siteUrl === 'string' ? input.siteUrl.trim() : DEFAULT_SEO_JOB_CONFIG.siteUrl,
     mode,
     dryRun: typeof input.dryRun === 'boolean' ? input.dryRun : DEFAULT_SEO_JOB_CONFIG.dryRun,

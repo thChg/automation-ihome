@@ -2,28 +2,47 @@ import { nowIso } from '../db'
 
 export const STALE_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000
 
+export interface RunLockOptions {
+  siteId?: number
+  now?: Date
+}
+
+function resolveRunLockOptions(optionsOrNow?: RunLockOptions | Date): { siteId?: number; now: Date } {
+  if (optionsOrNow instanceof Date) {
+    return { now: optionsOrNow }
+  }
+  return {
+    siteId: optionsOrNow?.siteId,
+    now: optionsOrNow?.now ?? new Date(),
+  }
+}
+
 /**
  * Expires SEO optimization runs stuck in RUNNING longer than STALE_RUN_TIMEOUT_MS
  * along with their orphaned tasks, executions, and queue records.
  */
 export async function expireStaleSeoRuns(
   db: D1Database,
-  options: { excludeRunId?: number; now?: Date } = {},
+  options: { excludeRunId?: number; siteId?: number; now?: Date } = {},
 ): Promise<number[]> {
   const now = options.now ?? new Date()
   const cutoffIso = new Date(now.getTime() - STALE_RUN_TIMEOUT_MS).toISOString()
 
-  const query = options.excludeRunId !== undefined
-    ? db.prepare(`
-        SELECT id, execution_id FROM seo_optimization_runs
-        WHERE status = 'RUNNING' AND id != ? AND started_at < ?
-      `).bind(options.excludeRunId, cutoffIso)
-    : db.prepare(`
-        SELECT id, execution_id FROM seo_optimization_runs
-        WHERE status = 'RUNNING' AND started_at < ?
-      `).bind(cutoffIso)
+  const conditions = ["status = 'RUNNING'", 'started_at < ?']
+  const bindings: unknown[] = [cutoffIso]
+  if (options.excludeRunId !== undefined) {
+    conditions.push('id != ?')
+    bindings.push(options.excludeRunId)
+  }
+  if (options.siteId !== undefined) {
+    conditions.push('site_id = ?')
+    bindings.push(options.siteId)
+  }
 
-  const staleRows = await query.all<{ id: number; execution_id: number }>()
+  const staleRows = await db.prepare(`
+    SELECT id, execution_id FROM seo_optimization_runs
+    WHERE ${conditions.join(' AND ')}
+  `).bind(...bindings).all<{ id: number; execution_id: number }>()
   const expiredRunIds = staleRows.results.map((r) => r.id)
   if (expiredRunIds.length === 0) return []
 
@@ -52,28 +71,46 @@ export async function expireStaleSeoRuns(
 
 export async function findActiveSeoRun(
   db: D1Database,
-  now = new Date(),
+  optionsOrNow?: RunLockOptions | Date,
 ): Promise<{ id: number; started_at: string } | null> {
-  await expireStaleSeoRuns(db, { now })
-  return db.prepare(`
+  const { siteId, now } = resolveRunLockOptions(optionsOrNow)
+  await expireStaleSeoRuns(db, { siteId, now })
+
+  const conditions = ["status = 'RUNNING'"]
+  const bindings: unknown[] = []
+  if (siteId !== undefined) {
+    conditions.push('site_id = ?')
+    bindings.push(siteId)
+  }
+  const stmt = db.prepare(`
     SELECT id, started_at FROM seo_optimization_runs
-    WHERE status = 'RUNNING'
+    WHERE ${conditions.join(' AND ')}
     ORDER BY id DESC
     LIMIT 1
-  `).first<{ id: number; started_at: string }>()
+  `)
+  return (bindings.length > 0 ? stmt.bind(...bindings) : stmt).first<{ id: number; started_at: string }>()
 }
 
 export async function acquireRunLock(
   db: D1Database,
   currentRunId: number,
-  now = new Date(),
+  optionsOrNow?: RunLockOptions | Date,
 ): Promise<{ acquired: boolean; expiredRunIds: number[] }> {
-  const expiredRunIds = await expireStaleSeoRuns(db, { excludeRunId: currentRunId, now })
+  const { siteId, now } = resolveRunLockOptions(optionsOrNow)
+  const expiredRunIds = await expireStaleSeoRuns(db, { excludeRunId: currentRunId, siteId, now })
+
+  const conditions = ["status = 'RUNNING'", 'id != ?']
+  const bindings: unknown[] = [currentRunId]
+  if (siteId !== undefined) {
+    conditions.push('site_id = ?')
+    bindings.push(siteId)
+  }
+
   const otherActive = await db.prepare(`
     SELECT id FROM seo_optimization_runs
-    WHERE status = 'RUNNING' AND id != ?
+    WHERE ${conditions.join(' AND ')}
     LIMIT 1
-  `).bind(currentRunId).first<{ id: number }>()
+  `).bind(...bindings).first<{ id: number }>()
 
   return { acquired: !otherActive, expiredRunIds }
 }

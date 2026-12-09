@@ -221,6 +221,126 @@ describe('applyTaskToWordPress & rollbackHistoryRecord', () => {
       description: nfdDesc.normalize('NFC'),
     })
   })
+
+  it('enforces brandProfile allowedHotlines for the task site_id and persists site_id in seo_optimization_history', async () => {
+    const { db, sqlite } = createTestD1()
+    const now = new Date().toISOString()
+
+    sqlite.prepare(`
+      INSERT INTO seo_sites (id, slug, name, gsc_site_url, wp_site_url, brand_profile_json, is_default, status, created_by, created_at, updated_at)
+      VALUES
+        (1, 'site-a', 'Site A', 'sc-domain:site-a.vn', 'https://site-a.vn', ?, 1, 'ACTIVE', 1, ?, ?),
+        (2, 'site-b', 'Bếp Xanh', 'sc-domain:site-b.vn', 'https://site-b.vn', ?, 0, 'ACTIVE', 1, ?, ?)
+    `).run(
+      JSON.stringify({ brandName: 'Site A', domain: 'site-a.vn', allowedHotlines: ['0901111111'] }),
+      now,
+      now,
+      JSON.stringify({ brandName: 'Bếp Xanh', domain: 'site-b.vn', allowedHotlines: ['0902222222'] }),
+      now,
+      now,
+    )
+
+    sqlite.prepare(`
+      INSERT INTO automation_jobs (id, site_id, name, job_type, status, schedule_type, timezone, schedule_config, job_config, created_by, next_execution_at, created_at, updated_at)
+      VALUES (2, 2, 'SEO Site B', 'SEO_GSC_OPTIMIZATION', 'ACTIVE', 'WEEKLY', 'Asia/Ho_Chi_Minh', '{}', '{"minConfidenceScore":80}', 1, ?, ?, ?)
+    `).run(now, now, now)
+    sqlite.prepare(`
+      INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at)
+      VALUES (2, 'exec-2', 2, 'RUNNING', 'MANUAL', '{}', ?, ?)
+    `).run(now, now)
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_runs (id, execution_id, site_id, site_url, mode, dry_run, status, started_at)
+      VALUES (2, 2, 2, 'sc-domain:site-b.vn', 'SYNC_AND_OPTIMIZE', 0, 'RUNNING', ?)
+    `).run(now)
+
+    const snapshot: SeoWpSnapshot = {
+      wpPostId: 606,
+      postType: 'post',
+      slug: 'bep-tu-doi',
+      link: 'https://site-b.vn/bep-tu-doi/',
+      status: 'publish',
+      title: 'Kinh nghiệm chọn bếp từ đôi tiết kiệm điện tại Bếp Xanh',
+      content: '<p>Nội dung gốc bếp từ</p>',
+      excerpt: 'Excerpt gốc',
+      rankMath: {
+        focusKeyword: 'bếp từ đôi',
+        seoTitle: 'Title cũ bếp từ đôi',
+        description: 'Meta cũ',
+      },
+      hasFlatsomeShortcodes: false,
+      hasExistingFaq: false,
+      gscBaseline: {
+        clicks: 25,
+        impressions: 1200,
+        ctr: 0.02,
+        position: 4.1,
+        prevClicks: 30,
+        prevImpressions: 1100,
+        prevCtr: 0.027,
+        prevPosition: 4.0,
+      },
+    }
+
+    const proposalWithSiteAHotline: SeoAiProposal = {
+      reason: 'Tối ưu CTR cho bếp từ đôi',
+      action_scope: 'META_ONLY',
+      new_rank_math_title: 'Bếp từ đôi chính hãng giá tốt bảo hành dài lâu tại Bếp Xanh',
+      new_rank_math_description:
+        'Chọn mua bếp từ đôi tiết kiệm điện chính hãng tại Bếp Xanh, giao lắp tận nhà và gọi ngay hotline 0901111111 để được tư vấn miễn phí.',
+      suggested_faq_html: null,
+      content_recommendations: [],
+      confidence_score: 92,
+    }
+
+    // Leave t.site_id NULL to verify fallback to r.site_id via LEFT JOIN seo_optimization_runs
+    sqlite.prepare(`
+      INSERT INTO seo_url_tasks
+        (id, run_id, site_id, url, wp_post_id, post_type, issue_type, action_scope, has_existing_faq, current_step, status, confidence_score, before_json, proposal_json, created_at, updated_at)
+      VALUES (20, 2, NULL, ?, 606, 'post', 'LOW_CTR', 'META_ONLY', 0, 'AWAITING_APPROVAL', 'PENDING_APPROVAL', 92, ?, ?, ?, ?)
+    `).run(snapshot.link, JSON.stringify(snapshot), JSON.stringify(proposalWithSiteAHotline), now, now)
+
+    const updateSeoMeta = vi.fn(async () => {})
+    const wpAdapter: WordPressSeoAdapter = {
+      resolveAndFetchByUrl: vi.fn(async () => null),
+      resolvePostStatusById: vi.fn(async () => null),
+      updateSeoMeta,
+      updatePostContent: vi.fn(async () => {}),
+      purgePostCache: vi.fn(async () => {}),
+      analyzePostSeo: vi.fn(async () => ({ ok: true })),
+    }
+    const env = { DB: db } as unknown as CloudflareEnv
+
+    await expect(
+      applyTaskToWordPress(env, wpAdapter, { taskId: 20, appliedBy: '1' }),
+    ).rejects.toThrow(/0901111111/)
+    expect(updateSeoMeta).not.toHaveBeenCalled()
+
+    const applied = await applyTaskToWordPress(env, wpAdapter, {
+      taskId: 20,
+      appliedBy: '1',
+      overrides: {
+        seoDescription:
+          'Chọn mua bếp từ đôi tiết kiệm điện chính hãng tại Bếp Xanh, giao lắp tận nhà và gọi ngay hotline 0902222222 để được tư vấn miễn phí.',
+      },
+    })
+
+    expect(applied.historyId).toBeGreaterThan(0)
+    expect(updateSeoMeta).toHaveBeenCalledTimes(1)
+
+    const hist = sqlite.prepare('SELECT site_id, url FROM seo_optimization_history WHERE id = ?').get(applied.historyId) as {
+      site_id: number | null
+      url: string
+    }
+    expect(hist.site_id).toBe(2)
+    expect(hist.url).toBe('https://site-b.vn/bep-tu-doi/')
+
+    const healedTask = sqlite.prepare('SELECT site_id, status FROM seo_url_tasks WHERE id = 20').get() as {
+      site_id: number | null
+      status: string
+    }
+    expect(healedTask.site_id).toBe(2)
+    expect(healedTask.status).toBe('APPLIED')
+  })
 })
 
 describe('sendZaloRunSummary', () => {
@@ -265,6 +385,22 @@ describe('sendZaloRunSummary', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as { message: { text: string } }
     expect(firstBody.message.text.length).toBeLessThanOrEqual(1800)
-    expect(firstBody.message.text).toContain('Run #7')
+    expect(firstBody.message.text).toContain('[iHome SEO] Hoàn tất Run #7')
+
+    fetchMock.mockClear()
+    const siteRes = await sendZaloRunSummary(env, {
+      runId: 8,
+      siteName: 'Bếp Xanh',
+      dryRun: false,
+      totalUrls: 4,
+      appliedUrls: 2,
+      pendingApprovalUrls: 2,
+      failedUrls: 0,
+      totalTokens: 1500,
+      groupIds: ['grp-site-b'],
+    })
+    expect(siteRes).toEqual({ sent: 1, failed: 0 })
+    const siteBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as { message: { text: string } }
+    expect(siteBody.message.text).toContain('[Bếp Xanh SEO] Hoàn tất Run #8 (Live)')
   })
 })

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { parseSeoQuickSettings, validateSeoMetaDraft } from '../src/features/seo/seo-validation.ts'
+import {
+  parseSeoQuickSettings,
+  validateSeoMetaDraft,
+  validateSiteWpCredentialsSubmission,
+} from '../src/features/seo/seo-validation.ts'
 
 describe('parseSeoQuickSettings', () => {
   it('rejects empty inputs instead of silently coercing "" to 0', () => {
@@ -52,5 +56,94 @@ describe('validateSeoMetaDraft', () => {
     assert.equal(withAmp.descHasAmp, true)
     assert.equal(withAmp.titleValid, false)
     assert.equal(withAmp.descValid, false)
+  })
+})
+
+describe('validateSiteWpCredentialsSubmission', () => {
+  it('skips WP credential save in edit mode when username is unchanged and password is empty', () => {
+    assert.deepEqual(
+      validateSiteWpCredentialsSubmission({
+        isEditMode: true,
+        persistedWpUsername: 'admin',
+        wpSiteUrl: 'https://example.com',
+        wpUsername: 'admin',
+        applicationPassword: '   ',
+      }),
+      { ok: true, shouldSaveWp: false },
+    )
+  })
+
+  it('requires all 3 WP fields in edit mode when applicationPassword is entered or wpUsername changed', () => {
+    const missingPasswordOnUsernameChange = validateSiteWpCredentialsSubmission({
+      isEditMode: true,
+      persistedWpUsername: 'admin',
+      wpSiteUrl: 'https://example.com',
+      wpUsername: 'editor',
+      applicationPassword: '',
+    })
+    assert.equal(missingPasswordOnUsernameChange.ok, false)
+
+    const missingUrlOnPasswordChange = validateSiteWpCredentialsSubmission({
+      isEditMode: true,
+      persistedWpUsername: 'admin',
+      wpSiteUrl: '   ',
+      wpUsername: 'admin',
+      applicationPassword: 'xxxx xxxx',
+    })
+    assert.equal(missingUrlOnPasswordChange.ok, false)
+
+    const missingUsernameOnPasswordChange = validateSiteWpCredentialsSubmission({
+      isEditMode: true,
+      persistedWpUsername: 'admin',
+      wpSiteUrl: 'https://example.com',
+      wpUsername: '',
+      applicationPassword: 'xxxx xxxx',
+    })
+    assert.equal(missingUsernameOnPasswordChange.ok, false)
+  })
+
+  it('saves WP credentials in edit mode when all 3 fields are provided and password or username changed', () => {
+    assert.deepEqual(
+      validateSiteWpCredentialsSubmission({
+        isEditMode: true,
+        persistedWpUsername: 'admin',
+        wpSiteUrl: 'https://example.com',
+        wpUsername: 'admin',
+        applicationPassword: 'xxxx xxxx',
+      }),
+      { ok: true, shouldSaveWp: true },
+    )
+  })
+
+  it('validates partial vs complete WP credentials in create mode', () => {
+    assert.deepEqual(
+      validateSiteWpCredentialsSubmission({
+        isEditMode: false,
+        wpSiteUrl: '',
+        wpUsername: '',
+        applicationPassword: '',
+      }),
+      { ok: true, shouldSaveWp: false },
+    )
+
+    assert.equal(
+      validateSiteWpCredentialsSubmission({
+        isEditMode: false,
+        wpSiteUrl: 'https://example.com',
+        wpUsername: 'admin',
+        applicationPassword: '',
+      }).ok,
+      false,
+    )
+
+    assert.deepEqual(
+      validateSiteWpCredentialsSubmission({
+        isEditMode: false,
+        wpSiteUrl: 'https://example.com',
+        wpUsername: 'admin',
+        applicationPassword: 'xxxx xxxx',
+      }),
+      { ok: true, shouldSaveWp: true },
+    )
   })
 })

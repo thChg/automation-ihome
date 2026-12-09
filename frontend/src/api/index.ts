@@ -10,19 +10,25 @@ export { automationApi } from './automation.api'
 export type { AutomationJob, Execution, DashboardSummary, CreateAutomationJob, Integration, JobType, JobStatus, ScheduleType } from './automation.api'
 export { seoApi } from './seo.api'
 export type {
+  CreateSeoSitePayload,
+  SaveSiteWordPressPayload,
+  SeoBrandProfile,
   SeoConfigResponse,
   SeoDailyPoint,
   SeoHistoryItem,
   SeoJobConfig,
   SeoOptimizationRun,
   SeoOverviewResponse,
+  SeoPostType,
   SeoRunDetailResponse,
   SeoRunGscPeriod,
   SeoRunMode,
   SeoRunStepItem,
   SeoRunStepKey,
   SeoRunStepStatus,
+  SeoSite,
   SeoTaskLog,
   SeoTrackedArticle,
   SeoUrlTask,
+  UpdateSeoSitePayload,
 } from './seo.api'

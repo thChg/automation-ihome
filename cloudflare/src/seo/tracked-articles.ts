@@ -2,9 +2,24 @@ import { nowIso } from '../db'
 import { normalizeSeoUrl } from './guardrails'
 import type { WordPressSeoAdapter } from './wp-adapter'
 
+async function resolveTrackedArticleSiteId(
+  db: D1Database,
+  siteId?: number | null,
+): Promise<number | null> {
+  if (siteId !== undefined) return siteId
+  const row = await db.prepare(`
+    SELECT id
+    FROM seo_sites
+    ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END ASC, is_default DESC, id ASC
+    LIMIT 1
+  `).first<{ id: number }>()
+  return row?.id ?? null
+}
+
 export async function recordTrackedArticle(
   db: D1Database,
   input: {
+    siteId?: number | null
     executionId: number | null
     wpPostId: number
     url: string
@@ -22,17 +37,68 @@ export async function recordTrackedArticle(
       normalized = input.url
     }
   }
+
+  const effectiveSiteId = await resolveTrackedArticleSiteId(db, input.siteId)
+  if (effectiveSiteId !== null) {
+    await db.prepare(`
+      INSERT INTO seo_tracked_articles
+        (site_id, execution_id, wp_post_id, url, title, focus_keyword, wp_status, last_synced_at, published_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(site_id, wp_post_id) DO UPDATE SET
+        execution_id = COALESCE(excluded.execution_id, seo_tracked_articles.execution_id),
+        url = excluded.url,
+        title = excluded.title,
+        focus_keyword = COALESCE(excluded.focus_keyword, seo_tracked_articles.focus_keyword),
+        wp_status = excluded.wp_status,
+        last_synced_at = excluded.last_synced_at
+    `).bind(
+      effectiveSiteId,
+      input.executionId,
+      input.wpPostId,
+      normalized,
+      input.title,
+      input.focusKeyword,
+      input.wpStatus,
+      ts,
+      ts,
+    ).run()
+    return
+  }
+
+  // SQLite UNIQUE(site_id, wp_post_id) treats NULL site_id values as distinct, so upsert manually when unattached to any site.
+  const existing = await db.prepare(`
+    SELECT id
+    FROM seo_tracked_articles
+    WHERE site_id IS NULL AND wp_post_id = ?
+    LIMIT 1
+  `).bind(input.wpPostId).first<{ id: number }>()
+
+  if (existing) {
+    await db.prepare(`
+      UPDATE seo_tracked_articles
+      SET execution_id = COALESCE(?, execution_id),
+          url = ?,
+          title = ?,
+          focus_keyword = COALESCE(?, focus_keyword),
+          wp_status = ?,
+          last_synced_at = ?
+      WHERE id = ?
+    `).bind(
+      input.executionId,
+      normalized,
+      input.title,
+      input.focusKeyword,
+      input.wpStatus,
+      ts,
+      existing.id,
+    ).run()
+    return
+  }
+
   await db.prepare(`
     INSERT INTO seo_tracked_articles
-      (execution_id, wp_post_id, url, title, focus_keyword, wp_status, last_synced_at, published_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(wp_post_id) DO UPDATE SET
-      execution_id = COALESCE(excluded.execution_id, seo_tracked_articles.execution_id),
-      url = excluded.url,
-      title = excluded.title,
-      focus_keyword = COALESCE(excluded.focus_keyword, seo_tracked_articles.focus_keyword),
-      wp_status = excluded.wp_status,
-      last_synced_at = excluded.last_synced_at
+      (site_id, execution_id, wp_post_id, url, title, focus_keyword, wp_status, last_synced_at, published_at)
+    VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
     input.executionId,
     input.wpPostId,
@@ -49,14 +115,23 @@ export async function syncDraftTrackedArticles(
   db: D1Database,
   wpAdapter: WordPressSeoAdapter,
   limit = 10,
+  siteId?: number,
 ): Promise<{ checked: number; promoted: number }> {
+  const conditions = ["wp_status != 'publish'", "wp_status != 'trash'"]
+  const bindings: unknown[] = []
+  if (siteId !== undefined) {
+    conditions.push('site_id = ?')
+    bindings.push(siteId)
+  }
+  bindings.push(Math.min(20, Math.max(1, limit)))
+
   const rows = await db.prepare(`
     SELECT id, wp_post_id, url, title
     FROM seo_tracked_articles
-    WHERE wp_status != 'publish' AND wp_status != 'trash'
+    WHERE ${conditions.join(' AND ')}
     ORDER BY COALESCE(last_synced_at, published_at) ASC, id ASC
     LIMIT ?
-  `).bind(Math.min(20, Math.max(1, limit))).all<{ id: number; wp_post_id: number; url: string; title: string }>()
+  `).bind(...bindings).all<{ id: number; wp_post_id: number; url: string; title: string }>()
 
   let checked = 0
   let promoted = 0

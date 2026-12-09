@@ -25,6 +25,11 @@
 | PATCH | `/api/users/:id/admin` | `cloudflare/src/routes/users.ts` |
 | PATCH | `/api/users/:id/reject` | `cloudflare/src/routes/users.ts` |
 | DELETE | `/api/users/:id` | `cloudflare/src/routes/users.ts` |
+| GET | `/api/automation/seo/sites` | `cloudflare/src/seo/routes.ts` |
+| POST | `/api/automation/seo/sites` | `cloudflare/src/seo/routes.ts` |
+| PATCH | `/api/automation/seo/sites/:siteId` | `cloudflare/src/seo/routes.ts` |
+| POST | `/api/automation/seo/sites/:siteId/wordpress` | `cloudflare/src/seo/routes.ts` |
+| DELETE | `/api/automation/seo/sites/:siteId` | `cloudflare/src/seo/routes.ts` |
 | GET | `/api/automation/seo/config` | `cloudflare/src/seo/routes.ts` |
 | PATCH | `/api/automation/seo/config` | `cloudflare/src/seo/routes.ts` |
 | POST | `/api/automation/seo/runs` | `cloudflare/src/seo/routes.ts` |
@@ -87,7 +92,8 @@
 | `seo_url_tasks` | `cloudflare/migrations/0002_seo_optimization.sql` |
 | `seo_optimization_history` | `cloudflare/migrations/0002_seo_optimization.sql` |
 | `seo_task_logs` | `cloudflare/migrations/0002_seo_optimization.sql` |
-| `seo_tracked_articles` | `cloudflare/migrations/0002_seo_optimization.sql` |
+| `seo_sites` | `cloudflare/migrations/0003_multi_site.sql` |
+| `seo_tracked_articles` | `cloudflare/migrations/0003_multi_site.sql` |
 
 ## 4. Frontend Routes (`frontend/src/App.tsx`)
 
@@ -106,9 +112,9 @@
 
 ## 5. Backend Source Modules (`cloudflare/src/`)
 
-- `cloudflare/src/`: `api.ts`, `auth.ts`, `db.ts`, `execution.ts`, `http.ts`, `index.ts`, `integrations.ts`, `queue.ts`, `schedule.ts`, `scheduler.ts`, `types.ts`
+- `cloudflare/src/`: `ai-client.ts`, `api.ts`, `auth.ts`, `db.ts`, `execution.ts`, `http.ts`, `index.ts`, `integrations.ts`, `queue.ts`, `schedule.ts`, `scheduler.ts`, `types.ts`, `zalo.ts`
 - `cloudflare/src/routes/`: `auth.ts`, `integrations.ts`, `jobs.ts`, `users.ts`
-- `cloudflare/src/seo/`: `ai.ts`, `apply.ts`, `gsc.ts`, `guardrails.ts`, `impact.ts`, `progress.ts`, `routes.ts`, `run-lock.ts`, `tracked-articles.ts`, `types.ts`, `workflow.ts`, `wp-adapter.ts`
+- `cloudflare/src/seo/`: `ai.ts`, `apply.ts`, `gsc.ts`, `guardrails.ts`, `impact.ts`, `progress.ts`, `routes.ts`, `run-lock.ts`, `sites.ts`, `tracked-articles.ts`, `types.ts`, `workflow.ts`, `wp-adapter.ts`
 
 ## 6. Frontend API & Feature Modules (`frontend/src/`)
 
@@ -117,5 +123,5 @@
 - `frontend/src/features/automation/`: `AutomationIntegrationsPage.tsx`, `AutomationJobsPage.tsx`, `AutomationPage.tsx`, `JobDraftForm.tsx`, `index.ts`, `jobDraft.ts`
 - `frontend/src/features/automation/integrations/`: `AiIntegrationSheet.tsx`, `GoogleIntegrationSheet.tsx`, `WordPressIntegrationSheet.tsx`, `ZaloIntegrationSheet.tsx`
 - `frontend/src/features/profile/`: `ProfilePage.tsx`, `index.ts`
-- `frontend/src/features/seo/`: `SeoDashboardPage.tsx`, `SeoDiffModal.tsx`, `SeoHistoryDiffModal.tsx`, `SeoHistoryTable.tsx`, `SeoKpiCards.tsx`, `SeoQuickSettingsSheet.tsx`, `SeoRunMonitor.tsx`, `SeoTaskLogsSheet.tsx`, `SeoTasksTable.tsx`, `SeoTrackedArticlesTable.tsx`, `SeoTrendChart.tsx`, `index.ts`, `seo-validation.ts`, `useSeoDashboard.ts`
+- `frontend/src/features/seo/`: `SeoDashboardPage.tsx`, `SeoDiffModal.tsx`, `SeoHistoryDiffModal.tsx`, `SeoHistoryTable.tsx`, `SeoKpiCards.tsx`, `SeoMetaReadonlyField.tsx`, `SeoQuickSettingsSheet.tsx`, `SeoRunMonitor.tsx`, `SeoSiteManagerSheet.tsx`, `SeoTaskLogsSheet.tsx`, `SeoTasksTable.tsx`, `SeoTrackedArticlesTable.tsx`, `SeoTrendChart.tsx`, `index.ts`, `seo-validation.ts`, `useSeoDashboard.ts`
 - `frontend/src/features/users/`: `UsersPage.tsx`, `index.ts`

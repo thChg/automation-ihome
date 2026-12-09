@@ -640,3 +640,436 @@ describe('executeSeoOptimizationRun (Phase 1 Dry-Run & SYNC_ONLY)', () => {
     expect(tasks.every((t) => t.status === 'SKIPPED' && t.current_step === 'SKIPPED_NO_WP')).toBe(true)
   })
 })
+
+describe('executeSeoOptimizationRun (Multi-site isolation)', () => {
+  it('isolates run lock, cooldown, excluded prefixes, WP adapter, AI/guardrails, 28d impacts, drafts, DB rows, and Zalo summary for Site 2', async () => {
+    const { db, sqlite } = createTestD1()
+    const now = new Date('2026-12-05T10:00:00Z')
+    const nowStr = now.toISOString()
+    const recentStr = new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000).toISOString()
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString()
+
+    // Seed Site 1, Site 2, and an Archived Site 3 (whose old gsc_site_url is reused by Site 2)
+    sqlite.prepare(`
+      INSERT INTO seo_sites (id, slug, name, gsc_site_url, wp_site_url, brand_profile_json, is_default, status, created_by, created_at, updated_at)
+      VALUES
+        (1, 'site-a', 'Site A', 'sc-domain:site-a.vn', 'https://site-a.vn', ?, 1, 'ACTIVE', 1, ?, ?),
+        (2, 'site-b', 'Bếp Xanh', 'sc-domain:site-b.vn', 'https://site-b.vn', ?, 0, 'ACTIVE', 1, ?, ?),
+        (3, 'site-b-old', 'Old Site B', 'sc-domain:site-b.vn', 'https://site-b.vn', '{}', 0, 'ARCHIVED', 1, ?, ?)
+    `).run(
+      JSON.stringify({
+        brandName: 'Site A',
+        domain: 'site-a.vn',
+        businessDescription: 'Thiết bị gia dụng Site A',
+        allowedHotlines: ['0901111111'],
+        enabledPostTypes: ['post', 'product'],
+        excludedUrlPrefixes: [],
+      }),
+      nowStr,
+      nowStr,
+      JSON.stringify({
+        brandName: 'Bếp Xanh',
+        domain: 'site-b.vn',
+        businessDescription: 'Thiết bị nhà bếp cao cấp Bếp Xanh',
+        allowedHotlines: ['0902222222'],
+        enabledPostTypes: ['post', 'product'],
+        excludedUrlPrefixes: ['/promo/'],
+      }),
+      nowStr,
+      nowStr,
+      nowStr,
+      nowStr,
+    )
+
+    // Pre-existing archived-site GSC metrics/snapshots for sc-domain:site-b.vn (must reassign site_id -> 2 on conflict)
+    sqlite.prepare(`
+      INSERT INTO gsc_daily_site_metrics (site_id, site_url, metric_date, clicks, impressions, ctr, position, created_at, updated_at)
+      VALUES (3, 'sc-domain:site-b.vn', '2026-12-01', 10, 100, 0.1, 8, ?, ?)
+    `).run(thirtyDaysAgo, thirtyDaysAgo)
+    sqlite.prepare(`
+      INSERT INTO gsc_url_snapshots
+        (run_id, site_id, site_url, url, period_end_date, clicks, impressions, ctr, position,
+         prev_clicks, prev_impressions, prev_ctr, prev_position, issue_type, opportunity_score, created_at)
+      VALUES (NULL, 3, 'sc-domain:site-b.vn', 'https://site-b.vn/bep-tu-doi/', '2026-12-02', 1, 100, 0.01, 5, 1, 100, 0.01, 5, NULL, 0, ?)
+    `).run(thirtyDaysAgo)
+
+    // Seed Site 1 active run, cooldown history, active task, pending 28d impact, and draft article
+    sqlite.prepare(`
+      INSERT INTO automation_jobs
+        (id, site_id, name, job_type, status, schedule_type, timezone, schedule_config, job_config, created_by, next_execution_at, created_at, updated_at)
+      VALUES
+        (1, 1, 'SEO Site 1', 'SEO_GSC_OPTIMIZATION', 'ACTIVE', 'WEEKLY', 'Asia/Ho_Chi_Minh', '{}', '{"siteUrl":"sc-domain:site-a.vn"}', 1, ?, ?, ?),
+        (2, 2, 'SEO Site 2', 'SEO_GSC_OPTIMIZATION', 'ACTIVE', 'WEEKLY', 'Asia/Ho_Chi_Minh', '{}', ?, 1, ?, ?, ?)
+    `).run(
+      nowStr,
+      nowStr,
+      nowStr,
+      JSON.stringify({
+        mode: 'SYNC_AND_OPTIMIZE',
+        dryRun: false,
+        autoApplyMeta: true,
+        minConfidenceScore: 80,
+        notifyZaloGroupIds: ['grp-site-b'],
+      }),
+      nowStr,
+      nowStr,
+      nowStr,
+    )
+
+    sqlite.prepare(`
+      INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at)
+      VALUES
+        (11, 'exec-s1', 1, 'RUNNING', 'MANUAL', '{}', ?, ?),
+        (20, 'exec-s2', 2, 'PENDING', 'MANUAL', '{}', ?, ?)
+    `).run(nowStr, nowStr, nowStr, nowStr)
+
+    sqlite.prepare(`
+      INSERT INTO automation_execution_queue (execution_id, status, available_at, idempotency_key, created_at, updated_at)
+      VALUES (20, 'RUNNING', ?, 'exec-s2', ?, ?)
+    `).run(nowStr, nowStr, nowStr)
+
+    // Site 1 has an active RUNNING run (must NOT block Site 2)
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_runs (id, execution_id, site_id, site_url, mode, dry_run, status, started_at)
+      VALUES (90, 11, 1, 'sc-domain:site-a.vn', 'SYNC_AND_OPTIMIZE', 0, 'RUNNING', ?)
+    `).run(new Date(now.getTime() - 5 * 60_000).toISOString())
+
+    // Site 1 has a recent history & PENDING_APPROVAL task with matching URL string (must NOT block Site 2)
+    sqlite.prepare(`
+      INSERT INTO seo_url_tasks (id, run_id, site_id, url, wp_post_id, post_type, issue_type, status, created_at, updated_at)
+      VALUES
+        (91, 90, 1, 'https://site-b.vn/bep-tu-doi/', 101, 'post', 'LOW_CTR', 'APPLIED', ?, ?),
+        (92, 90, 1, 'https://site-b.vn/bad-hotline/', 102, 'post', 'LOW_CTR', 'PENDING_APPROVAL', ?, ?)
+    `).run(recentStr, recentStr, recentStr, recentStr)
+
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_history
+        (id, task_id, site_id, wp_post_id, post_type, url, action_scope, before_json, after_json, applied_by, applied_at,
+         baseline_clicks, baseline_impressions, baseline_ctr, baseline_position)
+      VALUES
+        (101, 91, 1, 101, 'post', 'https://site-a.vn/old-a/', 'META_ONLY', '{}', '{}', 'AUTO', ?, 10, 500, 0.02, 5.0),
+        (102, 91, 2, 201, 'post', 'https://site-b.vn/old-b/', 'META_ONLY', '{}', '{}', 'AUTO', ?, 10, 500, 0.02, 6.0),
+        (103, 91, 1, 103, 'post', 'https://site-b.vn/bep-tu-doi/', 'META_ONLY', '{}', '{}', 'AUTO', ?, 5, 300, 0.016, 4.0)
+    `).run(thirtyDaysAgo, thirtyDaysAgo, recentStr)
+
+    // Draft tracked articles on both sites
+    sqlite.prepare(`
+      INSERT INTO seo_tracked_articles (site_id, execution_id, wp_post_id, url, title, wp_status, published_at)
+      VALUES
+        (1, 11, 500, 'https://site-a.vn/?p=500', 'Draft Site 1', 'draft', ?),
+        (2, 20, 600, 'https://site-b.vn/?p=600', 'Draft Site 2', 'draft', ?)
+    `).run(nowStr, nowStr)
+
+    const wpAdapterCalls: Array<number | undefined> = []
+    const resolvedDraftIds: number[] = []
+    const updateSeoMeta = vi.fn(async () => {})
+    const wpAdapter: WordPressSeoAdapter = {
+      resolveAndFetchByUrl: vi.fn(async (url: string) => ({
+        wpPostId: url.includes('bep-tu-doi') ? 701 : 702,
+        postType: 'post',
+        slug: url.includes('bep-tu-doi') ? 'bep-tu-doi' : 'bad-hotline',
+        link: url,
+        status: 'publish',
+        title: url.includes('bep-tu-doi') ? 'Đánh giá bếp từ đôi tiết kiệm điện' : 'Kinh nghiệm chọn hút mùi',
+        content: '<p>Nội dung bài viết</p>',
+        excerpt: '',
+        rankMath: {
+          focusKeyword: url.includes('bep-tu-doi') ? 'bếp từ đôi' : 'máy hút mùi',
+          seoTitle: 'Title cũ',
+          description: 'Meta cũ',
+        },
+        hasFlatsomeShortcodes: false,
+        hasExistingFaq: false,
+      })),
+      resolvePostStatusById: vi.fn(async (wpPostId: number) => {
+        resolvedDraftIds.push(wpPostId)
+        return { status: 'publish', link: 'https://site-b.vn/bai-moi-bep-xanh/', title: 'Bài mới Bếp Xanh' }
+      }),
+      updateSeoMeta,
+      updatePostContent: vi.fn(async () => {}),
+      analyzePostSeo: vi.fn(async () => ({ ok: true })),
+      purgePostCache: vi.fn(async () => {}),
+    }
+
+    const aiProfilesSeen: Array<string | undefined> = []
+    const sendZalo = vi.fn(async () => ({ sent: 1, failed: 0 }))
+    const { step } = createFakeStep()
+    const env = { DB: db } as unknown as CloudflareEnv
+
+    await executeSeoOptimizationRun(env, { executionId: 20 }, step as never, {
+      now: () => now,
+      getGoogleToken: async () => 'tok',
+      createWpAdapter: vi.fn(async (_env, siteId) => {
+        wpAdapterCalls.push(siteId)
+        return wpAdapter
+      }),
+      fetchDailyMetrics: vi.fn(async (_tok, siteUrl) => {
+        expect(siteUrl).toBe('sc-domain:site-b.vn')
+        return [{ date: '2026-12-01', clicks: 80, impressions: 1600, ctr: 0.05, position: 4.5 }]
+      }),
+      fetchPageMetrics: vi.fn(async (_tok, siteUrl, start, _end, pageFilterUrl) => {
+        expect(siteUrl).toBe('sc-domain:site-b.vn')
+        if (pageFilterUrl === 'https://site-b.vn/old-b/') {
+          return [{ url: 'https://site-b.vn/old-b/', clicks: 20, impressions: 600, ctr: 0.033, position: 4.0 }]
+        }
+        if (start >= '2026-11-01') {
+          return [
+            { url: 'https://site-b.vn/bep-tu-doi/', clicks: 5, impressions: 900, ctr: 0.005, position: 2.5 },
+            { url: 'https://site-b.vn/bad-hotline/', clicks: 4, impressions: 700, ctr: 0.006, position: 3.0 },
+            { url: 'https://site-b.vn/promo/tet-2026/', clicks: 2, impressions: 800, ctr: 0.0025, position: 2.0 },
+          ]
+        }
+        return []
+      }),
+      fetchTopQueries: async () => [],
+      analyzeAi: async (_env, input) => {
+        aiProfilesSeen.push(input.brandProfile?.brandName)
+        if (input.snapshot.slug === 'bep-tu-doi') {
+          return {
+            proposal: {
+              reason: 'Tối ưu CTR theo thương hiệu Bếp Xanh',
+              action_scope: 'META_ONLY',
+              new_rank_math_title: 'Bếp từ đôi chính hãng tiết kiệm điện tại Bếp Xanh',
+              new_rank_math_description:
+                'Mua bếp từ đôi chính hãng tại Bếp Xanh, miễn phí lắp đặt tận nơi, liên hệ hotline 0902222222 để nhận tư vấn chọn mẫu phù hợp ngay.',
+              suggested_faq_html: null,
+              content_recommendations: [],
+              confidence_score: 92,
+            },
+            tokenUsage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
+          }
+        }
+        return {
+          proposal: {
+            reason: 'AI nhầm hotline Site A',
+            action_scope: 'META_ONLY',
+            new_rank_math_title: 'Máy hút mùi chính hãng giá tốt tại Bếp Xanh',
+            new_rank_math_description:
+              'Chọn mua máy hút mùi chính hãng êm ái tại Bếp Xanh, giao lắp nhanh chóng, gọi ngay hotline 0901111111 để được hỗ trợ đặt hàng sớm.',
+            suggested_faq_html: null,
+            content_recommendations: [],
+            confidence_score: 95,
+          },
+          tokenUsage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
+        }
+      },
+      sendZaloSummary: sendZalo,
+    })
+
+    // 1. WP adapter resolved strictly for siteId = 2
+    expect(wpAdapterCalls.length).toBeGreaterThan(0)
+    expect(wpAdapterCalls.every((id) => id === 2)).toBe(true)
+
+    // 2. AI received Site 2 brandProfile
+    expect(aiProfilesSeen).toEqual(['Bếp Xanh', 'Bếp Xanh'])
+
+    // 3. Excluded prefix blocked /promo/tet-2026/, while Site 1 cooldown did not block /bep-tu-doi/
+    const site2Tasks = sqlite.prepare(`
+      SELECT t.site_id, t.url, t.status, t.current_step, t.guardrail_issues
+      FROM seo_url_tasks t
+      JOIN seo_optimization_runs r ON r.id = t.run_id
+      WHERE r.execution_id = 20
+      ORDER BY t.id ASC
+    `).all() as Array<{ site_id: number | null; url: string; status: string; current_step: string; guardrail_issues: string }>
+
+    expect(site2Tasks).toHaveLength(2)
+    expect(site2Tasks.every((t) => t.site_id === 2)).toBe(true)
+    const okTask = site2Tasks.find((t) => t.url === 'https://site-b.vn/bep-tu-doi/')
+    const blockedTask = site2Tasks.find((t) => t.url === 'https://site-b.vn/bad-hotline/')
+    expect(okTask?.status).toBe('APPLIED')
+    expect(blockedTask?.status).toBe('NEEDS_REVIEW')
+    expect(blockedTask?.current_step).toBe('GUARDRAIL_BLOCKED')
+    expect(blockedTask?.guardrail_issues).toContain('0901111111')
+    expect(updateSeoMeta).toHaveBeenCalledTimes(1)
+
+    // 4. Run record scoped to site_id = 2; Site 1 active run untouched
+    const site2Run = sqlite.prepare(`SELECT site_id, site_url, status, applied_urls FROM seo_optimization_runs WHERE execution_id = 20`).get() as Record<string, unknown>
+    expect(site2Run.site_id).toBe(2)
+    expect(site2Run.site_url).toBe('sc-domain:site-b.vn')
+    expect(site2Run.status).toBe('COMPLETED')
+    expect(site2Run.applied_urls).toBe(1)
+
+    const site1Run = sqlite.prepare(`SELECT status FROM seo_optimization_runs WHERE id = 90`).get() as { status: string }
+    expect(site1Run.status).toBe('RUNNING')
+
+    // 5. GSC daily metrics & url snapshots stamped & reassigned to site_id = 2
+    const dailyRow = sqlite.prepare(`SELECT site_id, clicks FROM gsc_daily_site_metrics WHERE site_url = 'sc-domain:site-b.vn' AND metric_date = '2026-12-01'`).get() as { site_id: number | null; clicks: number }
+    expect(dailyRow.site_id).toBe(2)
+    expect(dailyRow.clicks).toBe(80)
+
+    const snapshotRows = sqlite.prepare(`SELECT site_id, url FROM gsc_url_snapshots WHERE site_url = 'sc-domain:site-b.vn' ORDER BY url ASC`).all() as Array<{ site_id: number | null; url: string }>
+    expect(snapshotRows.length).toBeGreaterThanOrEqual(2)
+    expect(snapshotRows.every((r) => r.site_id === 2)).toBe(true)
+
+    // 6. Newly applied history record has site_id = 2
+    const newHist = sqlite.prepare(`SELECT site_id, url FROM seo_optimization_history WHERE wp_post_id = 701`).get() as { site_id: number | null; url: string }
+    expect(newHist.site_id).toBe(2)
+    expect(newHist.url).toBe('https://site-b.vn/bep-tu-doi/')
+
+    // 7. 28d impact only evaluated Site 2 (id=102), leaving Site 1 (id=101) untouched
+    const hist101 = sqlite.prepare(`SELECT impact_evaluated_at FROM seo_optimization_history WHERE id = 101`).get() as { impact_evaluated_at: string | null }
+    const hist102 = sqlite.prepare(`SELECT impact_status, impact_evaluated_at FROM seo_optimization_history WHERE id = 102`).get() as { impact_status: string | null; impact_evaluated_at: string | null }
+    expect(hist101.impact_evaluated_at).toBeNull()
+    expect(hist102.impact_evaluated_at).toBeTruthy()
+    expect(hist102.impact_status).toBe('IMPROVED')
+
+    // 8. Draft sync only touched Site 2 draft (#600)
+    expect(resolvedDraftIds).toEqual([600])
+    const draft1 = sqlite.prepare(`SELECT wp_status FROM seo_tracked_articles WHERE site_id = 1 AND wp_post_id = 500`).get() as { wp_status: string }
+    const draft2 = sqlite.prepare(`SELECT wp_status, url FROM seo_tracked_articles WHERE site_id = 2 AND wp_post_id = 600`).get() as { wp_status: string; url: string }
+    expect(draft1.wp_status).toBe('draft')
+    expect(draft2.wp_status).toBe('publish')
+    expect(draft2.url).toBe('https://site-b.vn/bai-moi-bep-xanh/')
+
+    // 9. Zalo summary received siteName
+    expect(sendZalo).toHaveBeenCalledTimes(1)
+    expect(sendZalo).toHaveBeenCalledWith(
+      env,
+      expect.objectContaining({
+        siteName: 'Bếp Xanh',
+      }),
+    )
+  })
+
+  it('fails fast in preflight-wordpress when Site 2 lacks WP credentials even if legacy global WORDPRESS integration is connected', async () => {
+    const { db, sqlite } = createTestD1()
+    const nowStr = '2026-12-05T10:00:00Z'
+
+    sqlite.prepare(`
+      INSERT INTO automation_integrations (integration_type, name, status, config, encrypted_credentials, created_by)
+      VALUES ('WORDPRESS', 'Legacy WP', 'CONNECTED', '{}', 'iv.tag.cipher', 1)
+    `).run()
+
+    sqlite.prepare(`
+      INSERT INTO seo_sites (id, slug, name, gsc_site_url, wp_site_url, wp_status, brand_profile_json, is_default, status, created_by, created_at, updated_at)
+      VALUES
+        (1, 'site-a', 'Site A', 'sc-domain:site-a.vn', 'https://site-a.vn', 'CONNECTED', '{}', 1, 'ACTIVE', 1, ?, ?),
+        (2, 'site-b', 'Bếp Xanh', 'sc-domain:site-b.vn', 'https://site-b.vn', 'DISCONNECTED', '{}', 0, 'ACTIVE', 1, ?, ?)
+    `).run(nowStr, nowStr, nowStr, nowStr)
+
+    sqlite.prepare(`
+      INSERT INTO automation_jobs
+        (id, site_id, name, job_type, status, schedule_type, timezone, schedule_config, job_config, created_by, next_execution_at, created_at, updated_at)
+      VALUES (2, 2, 'SEO Site 2', 'SEO_GSC_OPTIMIZATION', 'ACTIVE', 'WEEKLY', 'Asia/Ho_Chi_Minh', '{}', '{"mode":"SYNC_AND_OPTIMIZE","dryRun":true}', 1, ?, ?, ?)
+    `).run(nowStr, nowStr, nowStr)
+    sqlite.prepare(`
+      INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at)
+      VALUES (21, 'exec-s2-nowp', 2, 'PENDING', 'MANUAL', '{}', ?, ?)
+    `).run(nowStr, nowStr)
+    sqlite.prepare(`
+      INSERT INTO automation_execution_queue (execution_id, status, available_at, idempotency_key, created_at, updated_at)
+      VALUES (21, 'RUNNING', ?, 'exec-s2-nowp', ?, ?)
+    `).run(nowStr, nowStr, nowStr)
+
+    const { step, stepNames } = createFakeStep()
+    const env = { DB: db } as unknown as CloudflareEnv
+
+    await expect(
+      executeSeoOptimizationRun(env, { executionId: 21 }, step as never, {
+        now: () => new Date(nowStr),
+        getGoogleToken: async () => 'tok',
+        fetchDailyMetrics: async () => [{ date: '2026-12-01', clicks: 50, impressions: 1000, ctr: 0.05, position: 4 }],
+        fetchPageMetrics: async (_t, _s, start) =>
+          start >= '2026-11-01'
+            ? [{ url: 'https://site-b.vn/bep-tu/', clicks: 3, impressions: 600, ctr: 0.005, position: 3 }]
+            : [],
+      }),
+    ).rejects.toThrow('Chưa kết nối WordPress')
+
+    expect(stepNames).toContain('preflight-wordpress')
+    expect(stepNames.some((s) => s.startsWith('fetch-wp-'))).toBe(false)
+  })
+
+  it('scopes retryTaskId execution to the target siteId and brandProfile', async () => {
+    const { db, sqlite } = createTestD1()
+    const nowStr = '2026-12-05T10:00:00Z'
+
+    sqlite.prepare(`
+      INSERT INTO seo_sites (id, slug, name, gsc_site_url, wp_site_url, brand_profile_json, is_default, status, created_by, created_at, updated_at)
+      VALUES
+        (1, 'site-a', 'Site A', 'sc-domain:site-a.vn', 'https://site-a.vn', ?, 1, 'ACTIVE', 1, ?, ?),
+        (2, 'site-b', 'Bếp Xanh', 'sc-domain:site-b.vn', 'https://site-b.vn', ?, 0, 'ACTIVE', 1, ?, ?)
+    `).run(
+      JSON.stringify({ brandName: 'Site A', allowedHotlines: ['0901111111'] }),
+      nowStr,
+      nowStr,
+      JSON.stringify({ brandName: 'Bếp Xanh', allowedHotlines: ['0902222222'] }),
+      nowStr,
+      nowStr,
+    )
+
+    sqlite.prepare(`
+      INSERT INTO automation_jobs
+        (id, site_id, name, job_type, status, schedule_type, timezone, schedule_config, job_config, created_by, next_execution_at, created_at, updated_at)
+      VALUES (2, 2, 'SEO Site 2', 'SEO_GSC_OPTIMIZATION', 'ACTIVE', 'WEEKLY', 'Asia/Ho_Chi_Minh', '{}', '{"mode":"SYNC_AND_OPTIMIZE","dryRun":false,"autoApplyMeta":true}', 1, ?, ?, ?)
+    `).run(nowStr, nowStr, nowStr)
+    sqlite.prepare(`
+      INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at)
+      VALUES (22, 'exec-s2-retry', 2, 'RUNNING', 'MANUAL', '{}', ?, ?)
+    `).run(nowStr, nowStr)
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_runs (id, execution_id, site_id, site_url, mode, dry_run, status, total_urls, processed_urls, failed_urls, started_at)
+      VALUES (22, 22, 2, 'sc-domain:site-b.vn', 'SYNC_AND_OPTIMIZE', 0, 'PARTIAL_FAILED', 1, 1, 1, ?)
+    `).run(nowStr)
+    sqlite.prepare(`
+      INSERT INTO seo_url_tasks (id, run_id, site_id, url, issue_type, current_step, status, created_at, updated_at)
+      VALUES (220, 22, 2, 'https://site-b.vn/may-hut-mui/', 'LOW_CTR', 'QUEUED', 'QUEUED', ?, ?)
+    `).run(nowStr, nowStr)
+
+    const wpCalls: Array<number | undefined> = []
+    let seenBrand = ''
+    const { step } = createFakeStep()
+    const env = { DB: db } as unknown as CloudflareEnv
+
+    await executeSeoOptimizationRun(env, { executionId: 22, runId: 22, retryTaskId: 220 }, step as never, {
+      getGoogleToken: async () => 'tok',
+      fetchTopQueries: async () => [],
+      createWpAdapter: async (_env, siteId) => {
+        wpCalls.push(siteId)
+        return {
+          resolveAndFetchByUrl: async (url) => ({
+            wpPostId: 888,
+            postType: 'post',
+            slug: 'may-hut-mui',
+            link: url,
+            status: 'publish',
+            title: 'Máy hút mùi âm tủ Bếp Xanh',
+            content: '<p>Nội dung</p>',
+            excerpt: '',
+            rankMath: { focusKeyword: 'máy hút mùi', seoTitle: 'Old', description: 'Old' },
+            hasFlatsomeShortcodes: false,
+            hasExistingFaq: false,
+          }),
+          resolvePostStatusById: async () => null,
+          updateSeoMeta: async () => {},
+          updatePostContent: async () => {},
+          analyzePostSeo: async () => ({ ok: true }),
+          purgePostCache: async () => {},
+        }
+      },
+      analyzeAi: async (_env, input) => {
+        seenBrand = input.brandProfile?.brandName || ''
+        return {
+          proposal: {
+            reason: 'Retry site 2',
+            action_scope: 'META_ONLY',
+            new_rank_math_title: 'Máy hút mùi chính hãng giá tốt nhất tại Bếp Xanh',
+            new_rank_math_description:
+              'Mua máy hút mùi chính hãng êm ái tại Bếp Xanh, giao lắp nhanh toàn quốc, liên hệ hotline 0902222222 để được tư vấn chọn mẫu ngay.',
+            suggested_faq_html: null,
+            content_recommendations: [],
+            confidence_score: 91,
+          },
+          tokenUsage: { promptTokens: 40, completionTokens: 20, totalTokens: 60 },
+        }
+      },
+    })
+
+    expect(wpCalls).toEqual([2, 2, 2])
+    expect(seenBrand).toBe('Bếp Xanh')
+    const task = sqlite.prepare('SELECT status FROM seo_url_tasks WHERE id = 220').get() as { status: string }
+    expect(task.status).toBe('APPLIED')
+    const hist = sqlite.prepare('SELECT site_id FROM seo_optimization_history WHERE task_id = 220').get() as { site_id: number | null }
+    expect(hist.site_id).toBe(2)
+  })
+})

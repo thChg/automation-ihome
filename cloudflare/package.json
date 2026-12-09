@@ -11,7 +11,9 @@
     "d1:local": "wrangler d1 execute ihome-automation --local --file=migrations/0001_initial.sql",
     "d1:remote": "wrangler d1 execute ihome-automation --remote --file=migrations/0001_initial.sql",
     "d1:local:0002": "wrangler d1 execute ihome-automation --local --file=migrations/0002_seo_optimization.sql",
-    "d1:remote:0002": "wrangler d1 execute ihome-automation --remote --file=migrations/0002_seo_optimization.sql"
+    "d1:remote:0002": "wrangler d1 execute ihome-automation --remote --file=migrations/0002_seo_optimization.sql",
+    "d1:local:0003": "wrangler d1 execute ihome-automation --local --file=migrations/0003_multi_site.sql",
+    "d1:remote:0003": "wrangler d1 execute ihome-automation --remote --file=migrations/0003_multi_site.sql"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

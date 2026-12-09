@@ -1,4 +1,5 @@
 export type JobDraft = {
+  siteId: string
   name: string
   jobType: 'SEO_ARTICLE_GENERATION' | 'ZALO_MESSAGING'
   scheduleType: 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'CRON'
@@ -18,6 +19,7 @@ export type JobDraft = {
 
 export function emptyJobDraft(): JobDraft {
   return {
+    siteId: '',
     name: '',
     jobType: 'SEO_ARTICLE_GENERATION',
     scheduleType: 'DAILY',
@@ -34,4 +36,13 @@ export function emptyJobDraft(): JobDraft {
     recipientGroupIds: '',
     messageText: '',
   }
+}
+
+export function resolveDefaultJobSiteId(
+  currentSiteId: string,
+  sites: ReadonlyArray<{ id: number; isDefault?: boolean }>,
+): string {
+  if (currentSiteId.trim()) return currentSiteId
+  const defaultSite = sites.find((site) => site.isDefault) ?? sites[0]
+  return defaultSite ? String(defaultSite.id) : ''
 }

@@ -25,4 +25,12 @@ describe('parseSeoJobConfig', () => {
   it('exposes DEFAULT_SEO_JOB_CONFIG matching spec defaults', () => {
     expect(DEFAULT_SEO_JOB_CONFIG.mode).toBe('SYNC_AND_OPTIMIZE')
   })
+
+  it('parses optional positive siteId and ignores invalid values', () => {
+    expect(parseSeoJobConfig({}).siteId).toBeUndefined()
+    expect(parseSeoJobConfig({ siteId: 4 }).siteId).toBe(4)
+    expect(parseSeoJobConfig({ siteId: '7' }).siteId).toBe(7)
+    expect(parseSeoJobConfig({ siteId: -1 }).siteId).toBeUndefined()
+    expect(parseSeoJobConfig({ siteId: 'abc' }).siteId).toBeUndefined()
+  })
 })
