@@ -259,4 +259,50 @@ describe('additional SEO routes coverage', () => {
     const oldRun = sqlite.prepare('SELECT status FROM seo_optimization_runs WHERE id = 1').get() as { status: string }
     expect(oldRun.status).toBe('FAILED')
   })
+
+  it('expires stale RUNNING runs per site without touching active or stale runs on other sites', async () => {
+    const { app, env, sqlite, workflowCreate } = buildApp()
+    const s1 = (await (await app.fetch(
+      new Request('http://localhost/api/automation/seo/sites', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Site 1', gscSiteUrl: 'sc-domain:s1.vn' }),
+      }),
+      env,
+    )).json()) as { id: number }
+    const s2 = (await (await app.fetch(
+      new Request('http://localhost/api/automation/seo/sites', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Site 2', gscSiteUrl: 'sc-domain:s2.vn' }),
+      }),
+      env,
+    )).json()) as { id: number }
+
+    const job1 = sqlite.prepare('SELECT id FROM automation_jobs WHERE site_id = ?').get(s1.id) as { id: number }
+    const staleStart = new Date(Date.now() - STALE_RUN_TIMEOUT_MS - 30 * 60_000).toISOString()
+    sqlite.prepare(`
+      INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at)
+      VALUES (10, 'stale-s1', ?, 'RUNNING', 'MANUAL', '{}', ?, ?)
+    `).run(job1.id, staleStart, staleStart)
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_runs (id, execution_id, site_id, site_url, mode, dry_run, status, started_at)
+      VALUES (10, 10, ?, 'sc-domain:s1.vn', 'SYNC_AND_OPTIMIZE', 1, 'RUNNING', ?)
+    `).run(s1.id, staleStart)
+
+    const runS2 = await app.fetch(
+      new Request(`http://localhost/api/automation/seo/runs?siteId=${s2.id}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'SYNC_ONLY' }),
+      }),
+      env,
+    )
+    expect(runS2.status).toBe(202)
+    expect(workflowCreate).toHaveBeenCalledTimes(1)
+
+    // Site 1's stale run was not touched when Site 2 started a run
+    const s1Run = sqlite.prepare('SELECT status FROM seo_optimization_runs WHERE id = 10').get() as { status: string }
+    expect(s1Run.status).toBe('RUNNING')
+  })
 })

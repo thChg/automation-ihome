@@ -25,6 +25,11 @@
 | PATCH | `/api/users/:id/admin` | `cloudflare/src/routes/users.ts` |
 | PATCH | `/api/users/:id/reject` | `cloudflare/src/routes/users.ts` |
 | DELETE | `/api/users/:id` | `cloudflare/src/routes/users.ts` |
+| GET | `/api/automation/seo/sites` | `cloudflare/src/seo/routes.ts` |
+| POST | `/api/automation/seo/sites` | `cloudflare/src/seo/routes.ts` |
+| PATCH | `/api/automation/seo/sites/:siteId` | `cloudflare/src/seo/routes.ts` |
+| POST | `/api/automation/seo/sites/:siteId/wordpress` | `cloudflare/src/seo/routes.ts` |
+| DELETE | `/api/automation/seo/sites/:siteId` | `cloudflare/src/seo/routes.ts` |
 | GET | `/api/automation/seo/config` | `cloudflare/src/seo/routes.ts` |
 | PATCH | `/api/automation/seo/config` | `cloudflare/src/seo/routes.ts` |
 | POST | `/api/automation/seo/runs` | `cloudflare/src/seo/routes.ts` |

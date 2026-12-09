@@ -1,3 +1,4 @@
+import { HTTPException } from 'hono/http-exception'
 import { integrationCredentials } from '../integrations'
 import type { CloudflareEnv } from '../types'
 import { hasExistingFaqSection, hasFlatsomeShortcodes, normalizeSeoUrl } from './guardrails'
@@ -439,4 +440,29 @@ export async function createWordPressSeoAdapter(env: CloudflareEnv): Promise<Wor
     throw new Error('WordPress integration is not connected')
   }
   return new McpWordPressSeoAdapter(credentials)
+}
+
+export async function verifyWordPressConnection(credentials: WordPressCredentials): Promise<void> {
+  let base: URL
+  try {
+    base = new URL(credentials.siteUrl)
+  } catch {
+    throw new HTTPException(400, { message: 'Invalid WordPress site URL' })
+  }
+  if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) {
+    throw new HTTPException(400, { message: 'Invalid WordPress site URL' })
+  }
+  const auth = btoa(`${credentials.username}:${credentials.applicationPassword}`)
+  let response: Response
+  try {
+    response = await fetch(`${base.origin}/wp-json/wp/v2/posts?per_page=1`, {
+      headers: { authorization: `Basic ${auth}` },
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch {
+    throw new HTTPException(400, { message: 'WordPress connection test failed' })
+  }
+  if (!response.ok) {
+    throw new HTTPException(400, { message: 'WordPress connection test failed' })
+  }
 }

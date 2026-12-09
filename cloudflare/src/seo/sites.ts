@@ -721,3 +721,31 @@ export async function getSiteWordPressCredentials(
     applicationPassword,
   }
 }
+
+export async function syncSiteGscJobs(
+  db: D1Database,
+  siteId: number,
+  gscSiteUrl: string,
+  includeUnattached = false,
+): Promise<void> {
+  const jobs = await db.prepare(`
+    SELECT id, job_config
+    FROM automation_jobs
+    WHERE job_type = 'SEO_GSC_OPTIMIZATION'
+      AND (site_id = ? OR (? = 1 AND site_id IS NULL))
+  `).bind(siteId, includeUnattached ? 1 : 0).all<{ id: number; job_config: string }>()
+
+  if (jobs.results.length === 0) return
+
+  const ts = nowIso()
+  await db.batch(
+    jobs.results.map((job) => {
+      const cfg = asPlainRecord(job.job_config)
+      return db.prepare(`
+        UPDATE automation_jobs
+        SET job_config = ?, updated_at = ?
+        WHERE id = ?
+      `).bind(json({ ...cfg, siteId, siteUrl: gscSiteUrl }), ts, job.id)
+    }),
+  )
+}
