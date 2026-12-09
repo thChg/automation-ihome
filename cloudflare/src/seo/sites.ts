@@ -572,6 +572,7 @@ export async function updateSeoSite(
   const nextWpSiteUrl = patch.wpSiteUrl !== undefined
     ? normalizeOptionalHttpUrl(patch.wpSiteUrl, 'WordPress site URL')
     : existing.wpSiteUrl
+  const wpSiteUrlChanged = patch.wpSiteUrl !== undefined && nextWpSiteUrl !== existing.wpSiteUrl
 
   const fallbackUrl = nextWpSiteUrl || nextGscSiteUrl
   const nextBrandProfile = patch.brandProfile
@@ -592,6 +593,12 @@ export async function updateSeoSite(
         .bind(timestamp, siteId),
     )
   }
+  const wpConnectionResetSql = wpSiteUrlChanged
+    ? `,
+          wp_status = 'DISCONNECTED',
+          wp_username = '',
+          encrypted_wp_credentials = NULL`
+    : ''
   const updateIndex = statements.length
   statements.push(
     env.DB.prepare(`
@@ -603,7 +610,7 @@ export async function updateSeoSite(
           brand_profile_json = ?,
           is_default = ?,
           status = ?,
-          updated_at = ?
+          updated_at = ?${wpConnectionResetSql}
       WHERE id = ?
       RETURNING ${SITE_PUBLIC_COLUMNS}
     `).bind(

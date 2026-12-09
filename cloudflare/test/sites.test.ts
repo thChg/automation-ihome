@@ -223,6 +223,64 @@ describe('seo/sites registry, brand profile & per-site credentials', () => {
     ).rejects.toSatisfy((err: unknown) => err instanceof HTTPException && err.status === 409)
   })
 
+  it('resets connected WordPress credentials when wpSiteUrl changes and preserves them when unchanged', async () => {
+    const { db, sqlite } = createTestD1()
+    const env = makeEnv(db)
+
+    const site = await createSeoSite(env, 1, {
+      name: 'Connected Site',
+      wpSiteUrl: 'https://old-site.vn',
+    })
+    const connected = await saveSiteWordPressCredentials(env, site.id, {
+      siteUrl: 'https://old-site.vn',
+      username: 'wp-user',
+      applicationPassword: 'old-app-password',
+    })
+    expect(connected.wpStatus).toBe('CONNECTED')
+
+    // Unchanged wpSiteUrl (omitted or identical) preserves connected credentials
+    const renamed = await updateSeoSite(env, site.id, { name: 'Connected Site Renamed' })
+    expect(renamed.wpStatus).toBe('CONNECTED')
+    expect(renamed.wpUsername).toBe('wp-user')
+
+    const sameUrl = await updateSeoSite(env, site.id, { wpSiteUrl: '  https://old-site.vn  ' })
+    expect(sameUrl.wpStatus).toBe('CONNECTED')
+    expect(sameUrl.wpUsername).toBe('wp-user')
+    expect(await getSiteWordPressCredentials(env, site.id)).toEqual({
+      siteUrl: 'https://old-site.vn',
+      username: 'wp-user',
+      applicationPassword: 'old-app-password',
+    })
+
+    // Changing wpSiteUrl resets wpStatus, wpUsername, and encrypted_wp_credentials
+    const changedUrl = await updateSeoSite(env, site.id, { wpSiteUrl: 'https://new-site.vn' })
+    expect(changedUrl.wpSiteUrl).toBe('https://new-site.vn')
+    expect(changedUrl.wpStatus).toBe('DISCONNECTED')
+    expect(changedUrl.wpUsername).toBe('')
+    expect(await getSiteWordPressCredentials(env, site.id)).toBeNull()
+
+    const rawRowAfterChange = sqlite.prepare(
+      'SELECT wp_status, wp_username, encrypted_wp_credentials FROM seo_sites WHERE id = ?',
+    ).get(site.id) as { wp_status: string; wp_username: string; encrypted_wp_credentials: string | null }
+    expect(rawRowAfterChange).toEqual({
+      wp_status: 'DISCONNECTED',
+      wp_username: '',
+      encrypted_wp_credentials: null,
+    })
+
+    // Re-authenticating and then clearing wpSiteUrl to '' also resets credentials
+    await saveSiteWordPressCredentials(env, site.id, {
+      siteUrl: 'https://new-site.vn',
+      username: 'new-user',
+      applicationPassword: 'new-app-password',
+    })
+    const clearedUrl = await updateSeoSite(env, site.id, { wpSiteUrl: '' })
+    expect(clearedUrl.wpSiteUrl).toBe('')
+    expect(clearedUrl.wpStatus).toBe('DISCONNECTED')
+    expect(clearedUrl.wpUsername).toBe('')
+    expect(await getSiteWordPressCredentials(env, site.id)).toBeNull()
+  })
+
   it('ensureDefaultSeoSite is atomic under concurrency and migrates legacy integration settings when present', async () => {
     const { db, sqlite } = createTestD1()
     const env = makeEnv(db)
