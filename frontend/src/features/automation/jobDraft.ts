@@ -37,3 +37,12 @@ export function emptyJobDraft(): JobDraft {
     messageText: '',
   }
 }
+
+export function resolveDefaultJobSiteId(
+  currentSiteId: string,
+  sites: ReadonlyArray<{ id: number; isDefault?: boolean }>,
+): string {
+  if (currentSiteId.trim()) return currentSiteId
+  const defaultSite = sites.find((site) => site.isDefault) ?? sites[0]
+  return defaultSite ? String(defaultSite.id) : ''
+}

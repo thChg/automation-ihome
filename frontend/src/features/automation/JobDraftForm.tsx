@@ -12,7 +12,7 @@ import {
   SelectValue,
   Textarea,
 } from '../../components/ui'
-import type { JobDraft } from './jobDraft'
+import { resolveDefaultJobSiteId, type JobDraft } from './jobDraft'
 
 export type { JobDraft } from './jobDraft'
 
@@ -55,6 +55,12 @@ export function JobDraftForm({
         if (active) {
           setSites(response.data)
           setSitesError('')
+          if (!readOnly && response.data.length > 0) {
+            setDraft((current) => {
+              const resolved = resolveDefaultJobSiteId(current.siteId, response.data)
+              return resolved === current.siteId ? current : { ...current, siteId: resolved }
+            })
+          }
         }
       } catch {
         if (active) setSitesError('Không thể tải danh sách website SEO')
@@ -67,7 +73,7 @@ export function JobDraftForm({
     return () => {
       active = false
     }
-  }, [draft.jobType])
+  }, [draft.jobType, readOnly, setDraft])
 
   useEffect(() => {
     if (readOnly || draft.jobType !== 'ZALO_MESSAGING') return
