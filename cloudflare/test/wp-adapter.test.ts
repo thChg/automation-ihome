@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { McpWordPressSeoAdapter, WordPressRateLimitError } from '../src/seo/wp-adapter'
+import { encryptCredentials } from '../src/integrations'
+import { createSeoSite, saveSiteWordPressCredentials } from '../src/seo/sites'
+import {
+  createWordPressSeoAdapter,
+  createWordPressSeoAdapterForSite,
+  McpWordPressSeoAdapter,
+  WordPressRateLimitError,
+} from '../src/seo/wp-adapter'
+import type { CloudflareEnv } from '../src/types'
+import { createTestD1 } from './helpers/d1-sqlite'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -283,5 +292,291 @@ describe('McpWordPressSeoAdapter', () => {
       ),
     )
     await expect(adapter.purgePostCache(888)).rejects.toThrow(/Post not found/)
+  })
+
+  it('uses custom mcpNamespace and clientName while keeping MCP requests strictly sequential', async () => {
+    const adapter = new McpWordPressSeoAdapter(
+      {
+        siteUrl: 'https://bepxanh.vn',
+        username: 'bx-admin',
+        applicationPassword: 'bx-password',
+      },
+      {
+        mcpNamespace: 'custom',
+        clientName: 'bepxanh-client',
+        enabledPostTypes: ['post', 'product', 'page'],
+      },
+    )
+
+    const abilityCalls: Array<{ ability: string; parameters: Record<string, unknown> }> = []
+    let clientInfoName = ''
+    let inFlight = 0
+    let maxInFlight = 0
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        await Promise.resolve()
+        const url = String(input)
+        if (url.includes('/wp-json/wp/v2/')) {
+          return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          method?: string
+          params?: {
+            clientInfo?: { name?: string }
+            arguments?: { ability_name: string; parameters: Record<string, unknown> }
+          }
+        }
+        if (body.method === 'initialize') {
+          clientInfoName = String(body.params?.clientInfo?.name || '')
+          return mcpInitResponse('custom-sess')
+        }
+        const args = body.params?.arguments
+        if (args) {
+          abilityCalls.push({ ability: args.ability_name, parameters: args.parameters })
+          if (args.ability_name === 'custom/search-posts') {
+            if (args.parameters.post_type === 'page') {
+              return mcpJsonResponse({
+                posts: [{ id: 777, link: 'https://bepxanh.vn/lien-he/', post_type: 'page' }],
+              })
+            }
+            return mcpJsonResponse({ posts: [] })
+          }
+          if (args.ability_name === 'custom/get-post-content') {
+            return mcpJsonResponse({
+              post_id: 777,
+              post_type: 'page',
+              slug: 'lien-he',
+              status: 'publish',
+              title: 'Liên hệ Bếp Xanh',
+              content: '<p>Trang liên hệ</p>',
+              excerpt: 'Liên hệ',
+              seo: { focus_keyword: 'liên hệ bếp xanh', seo_title: 'Liên hệ', description: 'Mô tả' },
+            })
+          }
+        }
+        return mcpJsonResponse({ ok: true })
+      } finally {
+        inFlight -= 1
+      }
+    })
+
+    const snap = await adapter.resolveAndFetchByUrl('https://bepxanh.vn/lien-he/')
+    await adapter.updateSeoMeta(777, { seoTitle: 'Mới' })
+    await adapter.updatePostContent(777, { content: '<p>Updated</p>' })
+    await adapter.purgePostCache(777)
+    await adapter.analyzePostSeo(777)
+
+    expect(maxInFlight).toBe(1)
+    expect(clientInfoName).toBe('bepxanh-client')
+    expect(snap?.wpPostId).toBe(777)
+    expect(snap?.postType).toBe('page')
+    expect(abilityCalls.map((c) => c.ability)).toEqual([
+      'custom/search-posts',
+      'custom/search-posts',
+      'custom/search-posts',
+      'custom/get-post-content',
+      'custom/update-post-seo',
+      'custom/update-post-content',
+      'custom/purge-cache',
+      'rank-math/analyze-post-content',
+    ])
+    expect(abilityCalls.slice(0, 3).map((c) => c.parameters.post_type)).toEqual(['post', 'product', 'page'])
+  })
+
+  it('resolves page URL via WP REST /wp/v2/pages when page is enabled in enabledPostTypes', async () => {
+    const adapter = new McpWordPressSeoAdapter(
+      {
+        siteUrl: 'https://bepxanh.vn',
+        username: 'bx-admin',
+        applicationPassword: 'bx-password',
+      },
+      {
+        mcpNamespace: 'custom',
+        enabledPostTypes: ['post', 'page'],
+      },
+    )
+
+    const calledUrls: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      calledUrls.push(url)
+      if (url.includes('/wp-json/wp/v2/posts?slug=')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/wp-json/wp/v2/pages?slug=')) {
+        return new Response(
+          JSON.stringify([{ id: 321, type: 'page', link: 'https://bepxanh.vn/gioi-thieu/' }]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      const body = JSON.parse(String(init?.body || '{}')) as { method?: string }
+      if (body.method === 'initialize') return mcpInitResponse()
+      return mcpJsonResponse({
+        post_id: 321,
+        post_type: 'page',
+        slug: 'gioi-thieu',
+        status: 'publish',
+        title: 'Giới thiệu',
+        content: '[ux_banner]Flatsome[/ux_banner]',
+        excerpt: '',
+        seo: {},
+      })
+    })
+
+    const snap = await adapter.resolveAndFetchByUrl('https://bepxanh.vn/gioi-thieu/')
+    expect(calledUrls.some((u) => u.includes('/wp-json/wp/v2/product'))).toBe(false)
+    expect(calledUrls[0]).toContain('/wp-json/wp/v2/posts?slug=gioi-thieu')
+    expect(calledUrls[1]).toContain('/wp-json/wp/v2/pages?slug=gioi-thieu')
+    expect(snap?.postType).toBe('page')
+    expect(snap?.hasFlatsomeShortcodes).toBe(true)
+  })
+})
+
+describe('createWordPressSeoAdapterForSite & createWordPressSeoAdapter', () => {
+  function makeEnv(db: D1Database): CloudflareEnv {
+    return {
+      DB: db,
+      ASSETS: { fetch: async () => new Response('ok') },
+      ZALO_QUEUE: { send: async () => {} },
+      SEO_WORKFLOW: { create: async () => ({ id: 'wf-article' }) },
+      SEO_OPT_WORKFLOW: { create: async () => ({ id: 'wf-seo' }) },
+      JWT_SECRET: 'test-jwt-secret-key-minimum-length',
+      INTEGRATION_ENCRYPTION_KEY: 'test-integration-encryption-key-secret',
+    } as CloudflareEnv
+  }
+
+  it('loads per-site WordPress credentials and brand mcpNamespace/enabledPostTypes via createWordPressSeoAdapterForSite', async () => {
+    const { db } = createTestD1()
+    const env = makeEnv(db)
+
+    const siteA = await createSeoSite(env, 1, {
+      name: 'Bếp Xanh',
+      wpSiteUrl: 'https://bepxanh.vn',
+      brandProfile: {
+        mcpNamespace: 'bepxanh',
+        enabledPostTypes: ['post', 'page'],
+      },
+      isDefault: true,
+    })
+    await saveSiteWordPressCredentials(env, siteA.id, {
+      siteUrl: 'https://bepxanh.vn',
+      username: 'bx-user',
+      applicationPassword: 'bx-secret-password',
+    })
+
+    const siteB = await createSeoSite(env, 1, {
+      name: 'Nội Thất Xanh',
+      wpSiteUrl: 'https://noithatxanh.vn',
+      brandProfile: {
+        mcpNamespace: 'noithat',
+        enabledPostTypes: ['post', 'product'],
+      },
+    })
+    await saveSiteWordPressCredentials(env, siteB.id, {
+      siteUrl: 'https://noithatxanh.vn',
+      username: 'nt-user',
+      applicationPassword: 'nt-secret-password',
+    })
+
+    const disconnectedSite = await createSeoSite(env, 1, {
+      name: 'Disconnected Site',
+      wpSiteUrl: 'https://disconnected.vn',
+    })
+
+    const seenRequests: Array<{ url: string; auth: string | null; ability?: string }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const headers = new Headers(init?.headers)
+      const body = init?.body ? (JSON.parse(String(init.body)) as { method?: string; params?: { arguments?: { ability_name?: string } } }) : {}
+      seenRequests.push({
+        url,
+        auth: headers.get('authorization'),
+        ability: body.params?.arguments?.ability_name,
+      })
+      if (body.method === 'initialize') return mcpInitResponse()
+      return mcpJsonResponse({ ok: true })
+    })
+
+    const adapterA = await createWordPressSeoAdapterForSite(env, siteA.id)
+    await adapterA.purgePostCache(11)
+
+    const adapterB = await createWordPressSeoAdapterForSite(env, siteB.id)
+    await adapterB.purgePostCache(22)
+
+    expect(seenRequests.filter((r) => r.ability).map((r) => ({ url: r.url, auth: r.auth, ability: r.ability }))).toEqual([
+      {
+        url: 'https://bepxanh.vn/wp-json/mcp/mcp-adapter-default-server',
+        auth: `Basic ${btoa('bx-user:bx-secret-password')}`,
+        ability: 'bepxanh/purge-cache',
+      },
+      {
+        url: 'https://noithatxanh.vn/wp-json/mcp/mcp-adapter-default-server',
+        auth: `Basic ${btoa('nt-user:nt-secret-password')}`,
+        ability: 'noithat/purge-cache',
+      },
+    ])
+
+    await expect(createWordPressSeoAdapterForSite(env, disconnectedSite.id)).rejects.toThrow(
+      'WordPress integration is not connected',
+    )
+    await expect(createWordPressSeoAdapterForSite(env, 99999)).rejects.toThrow(
+      'WordPress integration is not connected',
+    )
+  })
+
+  it('keeps createWordPressSeoAdapter working via default site or legacy WORDPRESS integration fallback', async () => {
+    const { db, sqlite } = createTestD1()
+    const env = makeEnv(db)
+
+    // 1. Legacy fallback when seo_sites is empty
+    const encrypted = await encryptCredentials(env, {
+      siteUrl: 'https://legacy.vn',
+      username: 'legacy-user',
+      applicationPassword: 'legacy-password',
+    })
+    sqlite.prepare(`
+      INSERT INTO automation_integrations (integration_type, name, status, config, encrypted_credentials, created_by)
+      VALUES ('WORDPRESS', 'WordPress', 'CONNECTED', '{}', ?, 1)
+    `).run(encrypted)
+
+    const seenUrls: Array<{ url: string; ability?: string }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const body = init?.body ? (JSON.parse(String(init.body)) as { method?: string; params?: { arguments?: { ability_name?: string } } }) : {}
+      if (body.method === 'initialize') return mcpInitResponse()
+      seenUrls.push({ url, ability: body.params?.arguments?.ability_name })
+      return mcpJsonResponse({ ok: true })
+    })
+
+    const legacyAdapter = await createWordPressSeoAdapter(env)
+    await legacyAdapter.purgePostCache(5)
+    expect(seenUrls[0]).toEqual({
+      url: 'https://legacy.vn/wp-json/mcp/mcp-adapter-default-server',
+      ability: 'ihome/purge-cache',
+    })
+
+    // 2. Uses default site when seo_sites has a connected default site
+    const defaultSite = await createSeoSite(env, 1, {
+      name: 'Site Default',
+      wpSiteUrl: 'https://default-site.vn',
+      brandProfile: { mcpNamespace: 'siteone' },
+      isDefault: true,
+    })
+    await saveSiteWordPressCredentials(env, defaultSite.id, {
+      siteUrl: 'https://default-site.vn',
+      username: 'def-user',
+      applicationPassword: 'def-password',
+    })
+
+    const defaultAdapter = await createWordPressSeoAdapter(env)
+    await defaultAdapter.purgePostCache(6)
+    expect(seenUrls[1]).toEqual({
+      url: 'https://default-site.vn/wp-json/mcp/mcp-adapter-default-server',
+      ability: 'siteone/purge-cache',
+    })
   })
 })

@@ -1,6 +1,7 @@
 import { integrationCredentials } from '../integrations'
 import type { CloudflareEnv } from '../types'
 import { hasExistingFaqSection, hasFlatsomeShortcodes, normalizeSeoUrl } from './guardrails'
+import { getSeoSiteById, getSiteWordPressCredentials, resolveSeoSite, type SeoSiteRecord } from './sites'
 import type { SeoPostType, SeoWpSnapshot } from './types'
 
 export class WordPressRateLimitError extends Error {
@@ -120,15 +121,44 @@ function unwrapMcpResult(rpc: { error?: { message?: string }; result?: { isError
   return parsedObj
 }
 
+export interface McpWordPressSeoAdapterOptions {
+  mcpNamespace?: string
+  clientName?: string
+  enabledPostTypes?: SeoPostType[]
+}
+
+type WordPressRestEndpoint = 'posts' | 'product' | 'pages'
+
+const POST_TYPE_TO_REST_ENDPOINT: Record<SeoPostType, WordPressRestEndpoint> = {
+  post: 'posts',
+  product: 'product',
+  page: 'pages',
+}
+
 export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
   private readonly origin: string
   private readonly authorization: string
+  private readonly mcpNamespace: string
+  private readonly clientName: string
+  private readonly enabledPostTypes: SeoPostType[]
   private sessionId: string | null = null
 
-  constructor(credentials: WordPressCredentials) {
+  constructor(credentials: WordPressCredentials, options?: McpWordPressSeoAdapterOptions) {
     const parsed = new URL(credentials.siteUrl)
     this.origin = parsed.origin
     this.authorization = `Basic ${btoa(`${credentials.username}:${credentials.applicationPassword}`)}`
+    const rawNamespace = typeof options?.mcpNamespace === 'string' ? options.mcpNamespace.trim().replace(/\/+$/, '') : ''
+    this.mcpNamespace = rawNamespace || 'ihome'
+    const rawClientName = typeof options?.clientName === 'string' ? options.clientName.trim() : ''
+    this.clientName = rawClientName || 'ihome-automation'
+    const validPostTypes = (options?.enabledPostTypes || []).filter(
+      (item): item is SeoPostType => item === 'post' || item === 'product' || item === 'page',
+    )
+    this.enabledPostTypes = validPostTypes.length > 0 ? [...new Set(validPostTypes)] : ['post', 'product']
+  }
+
+  private ability(name: string): string {
+    return `${this.mcpNamespace}/${name}`
   }
 
   private async ensureMcpSession(force = false): Promise<string | null> {
@@ -148,7 +178,7 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
           protocolVersion: '2025-03-26',
           capabilities: {},
           clientInfo: {
-            name: 'ihome-automation',
+            name: this.clientName,
             version: '1.0.0',
           },
         },
@@ -218,7 +248,7 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
   }
 
   private async lookupByRestSlug(
-    endpoint: 'posts' | 'product',
+    endpoint: WordPressRestEndpoint,
     slug: string,
     targetNormalizedUrl: string,
   ): Promise<{ id: number; postType: SeoPostType; link: string } | null> {
@@ -239,7 +269,12 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
       if (!item.id || !item.link) continue
       try {
         if (normalizeSeoUrl(item.link) === targetNormalizedUrl) {
-          const postType: SeoPostType = item.type === 'product' || endpoint === 'product' ? 'product' : 'post'
+          const postType: SeoPostType =
+            item.type === 'product' || endpoint === 'product'
+              ? 'product'
+              : item.type === 'page' || endpoint === 'pages'
+                ? 'page'
+                : 'post'
           return { id: item.id, postType, link: item.link }
         }
       } catch {
@@ -253,8 +288,8 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
     slug: string,
     targetNormalizedUrl: string,
   ): Promise<{ id: number; postType: SeoPostType; link: string } | null> {
-    for (const postType of ['post', 'product'] as const) {
-      const result = await this.callMcpAbility('ihome/search-posts', {
+    for (const postType of this.enabledPostTypes) {
+      const result = await this.callMcpAbility(this.ability('search-posts'), {
         search: slug.replaceAll('-', ' '),
         post_type: postType,
         per_page: 10,
@@ -266,7 +301,11 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
         if (!id || !link) continue
         try {
           if (normalizeSeoUrl(link) === targetNormalizedUrl) {
-            return { id, postType, link }
+            const resolvedPostType: SeoPostType =
+              row.post_type === 'product' || row.post_type === 'page' || row.post_type === 'post'
+                ? row.post_type
+                : postType
+            return { id, postType: resolvedPostType, link }
           }
         } catch {
           // ignore
@@ -281,16 +320,17 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
     const slug = extractSlug(normalizedTarget)
     if (!slug) return null
 
-    let matched = await this.lookupByRestSlug('posts', slug, normalizedTarget)
-    if (!matched) {
-      matched = await this.lookupByRestSlug('product', slug, normalizedTarget)
+    let matched: { id: number; postType: SeoPostType; link: string } | null = null
+    for (const postType of this.enabledPostTypes) {
+      matched = await this.lookupByRestSlug(POST_TYPE_TO_REST_ENDPOINT[postType], slug, normalizedTarget)
+      if (matched) break
     }
     if (!matched) {
       matched = await this.lookupViaMcpSearch(slug, normalizedTarget)
     }
     if (!matched) return null
 
-    const raw = await this.callMcpAbility('ihome/get-post-content', { post_id: matched.id })
+    const raw = await this.callMcpAbility(this.ability('get-post-content'), { post_id: matched.id })
     const seo = (raw.seo || raw.rank_math || {}) as Record<string, unknown>
     const content = String(raw.content ?? raw.post_content ?? '')
     const title = String(raw.title ?? raw.post_title ?? '')
@@ -341,11 +381,11 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
     if (payload.focusKeyword !== undefined) parameters.focus_keyword = payload.focusKeyword
     if (payload.seoTitle !== undefined) parameters.seo_title = payload.seoTitle
     if (payload.description !== undefined) parameters.description = payload.description
-    await this.callMcpAbility('ihome/update-post-seo', parameters)
+    await this.callMcpAbility(this.ability('update-post-seo'), parameters)
   }
 
   async updatePostContent(postId: number, payload: { content: string }): Promise<void> {
-    await this.callMcpAbility('ihome/update-post-content', {
+    await this.callMcpAbility(this.ability('update-post-content'), {
       post_id: postId,
       content: payload.content,
     })
@@ -356,11 +396,44 @@ export class McpWordPressSeoAdapter implements WordPressSeoAdapter {
   }
 
   async purgePostCache(postId: number): Promise<void> {
-    await this.callMcpAbility('ihome/purge-cache', { scope: 'post', post_id: postId })
+    await this.callMcpAbility(this.ability('purge-cache'), { scope: 'post', post_id: postId })
   }
 }
 
+export async function createWordPressSeoAdapterForSite(
+  env: CloudflareEnv,
+  siteId: number,
+): Promise<WordPressSeoAdapter> {
+  const [site, credentials] = await Promise.all([
+    getSeoSiteById(env.DB, siteId),
+    getSiteWordPressCredentials(env, siteId),
+  ])
+  if (!site || !credentials) {
+    throw new Error('WordPress integration is not connected')
+  }
+  return new McpWordPressSeoAdapter(credentials, {
+    mcpNamespace: site.brandProfile.mcpNamespace,
+    enabledPostTypes: site.brandProfile.enabledPostTypes,
+  })
+}
+
 export async function createWordPressSeoAdapter(env: CloudflareEnv): Promise<WordPressSeoAdapter> {
+  let defaultSite: SeoSiteRecord | null = null
+  try {
+    defaultSite = await resolveSeoSite(env.DB)
+  } catch {
+    defaultSite = null
+  }
+  if (defaultSite && Number.isSafeInteger(defaultSite.id) && defaultSite.id > 0) {
+    const siteCredentials = await getSiteWordPressCredentials(env, defaultSite.id)
+    if (siteCredentials) {
+      return new McpWordPressSeoAdapter(siteCredentials, {
+        mcpNamespace: defaultSite.brandProfile.mcpNamespace,
+        enabledPostTypes: defaultSite.brandProfile.enabledPostTypes,
+      })
+    }
+  }
+
   const credentials = await integrationCredentials<WordPressCredentials>(env, 'WORDPRESS')
   if (!credentials?.siteUrl || !credentials.username || !credentials.applicationPassword) {
     throw new Error('WordPress integration is not connected')

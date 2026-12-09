@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { analyzeUrlWithAi, truncateHtmlForPrompt } from '../src/seo/ai'
+import { analyzeUrlWithAi, buildSeoSystemPrompt, truncateHtmlForPrompt } from '../src/seo/ai'
+import type { SeoBrandProfile } from '../src/seo/sites'
 import type { CloudflareEnv } from '../src/types'
 import type { SeoWpSnapshot } from '../src/seo/types'
 
@@ -145,5 +146,130 @@ describe('analyzeUrlWithAi', () => {
       topQueries: [],
     })
     expect(result.proposal.confidence_score).toBe(88)
+  })
+
+  it('uses clean generic system prompt without iHome hardcoded brand when brandProfile is omitted', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  reason: 'Cần tối ưu tiêu đề',
+                  action_scope: 'META_ONLY',
+                  new_rank_math_title: 'Tiêu đề bài viết tối ưu SEO Rank Math chuẩn chỉnh',
+                  new_rank_math_description:
+                    'Mô tả bài viết ngắn gọn, hấp dẫn và tối ưu tỷ lệ nhấp chuột tự nhiên trên kết quả tìm kiếm Google hiện nay.',
+                  suggested_faq_html: null,
+                  content_recommendations: [],
+                  confidence_score: 85,
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+
+    await analyzeUrlWithAi(mockEnv, {
+      snapshot: { ...snapshot, link: 'https://example.vn/bai-viet/' },
+      issueType: 'LOW_CTR',
+      gscMetrics: { clicks: 10, impressions: 1000, ctr: 0.01, position: 3.1, prevClicks: 12 },
+      topQueries: [],
+    })
+
+    const requestBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body || '{}')) as {
+      messages?: Array<{ role: string; content: string }>
+    }
+    const systemMessage = requestBody.messages?.find((m) => m.role === 'system')?.content || ''
+    expect(systemMessage.toLowerCase()).not.toContain('ihomestore')
+    expect(systemMessage).not.toContain('0905.663.883')
+    expect(systemMessage).not.toContain('0905663883')
+  })
+
+  it('passes brand-specific system prompt when brandProfile is provided', async () => {
+    const bepXanhBrand: SeoBrandProfile = {
+      brandName: 'Bếp Xanh',
+      domain: 'bepxanh.vn',
+      businessDescription: 'Thiết bị nhà bếp chính hãng',
+      language: 'vi',
+      allowedHotlines: ['0911222333'],
+      enabledPostTypes: ['post', 'product'],
+      excludedUrlPrefixes: [],
+      slugPrefix: 'bepxanh',
+      mcpNamespace: 'bepxanh',
+      customPromptNotes: 'Ưu tiên nhắc bảo hành 24 tháng.',
+    }
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  reason: 'Cần tối ưu CTR cho Bếp Xanh',
+                  action_scope: 'META_ONLY',
+                  new_rank_math_title: 'Top robot hút bụi lau nhà tốt nhất tại Bếp Xanh',
+                  new_rank_math_description:
+                    'Khám phá thiết bị nhà bếp chính hãng tại Bếp Xanh với bảo hành 24 tháng và tư vấn tận tâm qua hotline 0911222333.',
+                  suggested_faq_html: null,
+                  content_recommendations: [],
+                  confidence_score: 90,
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+
+    await analyzeUrlWithAi(mockEnv, {
+      snapshot: { ...snapshot, link: 'https://bepxanh.vn/top-bep-tu/' },
+      issueType: 'LOW_CTR',
+      gscMetrics: { clicks: 10, impressions: 1000, ctr: 0.01, position: 3.1, prevClicks: 12 },
+      topQueries: [],
+      brandProfile: bepXanhBrand,
+    })
+
+    const requestBody = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body || '{}')) as {
+      messages?: Array<{ role: string; content: string }>
+    }
+    const systemMessage = requestBody.messages?.find((m) => m.role === 'system')?.content || ''
+    expect(systemMessage).toContain('Bếp Xanh')
+    expect(systemMessage).toContain('bepxanh.vn')
+    expect(systemMessage).toContain('0911222333')
+    expect(systemMessage).toContain('Ưu tiên nhắc bảo hành 24 tháng.')
+    expect(systemMessage.toLowerCase()).not.toContain('ihomestore')
+    expect(systemMessage).not.toContain('0905.663.883')
+  })
+})
+
+describe('buildSeoSystemPrompt', () => {
+  it('builds brand-specific Rank Math prompt without hardcoded ihomestore or legacy hotline', () => {
+    const prompt = buildSeoSystemPrompt({
+      brandName: 'Bếp Xanh',
+      domain: 'bepxanh.vn',
+      businessDescription: 'Thiết bị nhà bếp và gia dụng cao cấp',
+      language: 'vi',
+      allowedHotlines: ['0911222333'],
+      enabledPostTypes: ['post', 'product', 'page'],
+      excludedUrlPrefixes: ['/promo'],
+      slugPrefix: 'bepxanh',
+      mcpNamespace: 'custom',
+      customPromptNotes: 'Không dùng từ giảm giá sốc.',
+    })
+
+    expect(prompt).toContain('Bếp Xanh')
+    expect(prompt).toContain('bepxanh.vn')
+    expect(prompt).toContain('0911222333')
+    expect(prompt).toContain('Thiết bị nhà bếp và gia dụng cao cấp')
+    expect(prompt).toContain('Không dùng từ giảm giá sốc.')
+    expect(prompt.toLowerCase()).not.toContain('ihomestore')
+    expect(prompt).not.toContain('0905.663.883')
+    expect(prompt).not.toContain('0905663883')
   })
 })
