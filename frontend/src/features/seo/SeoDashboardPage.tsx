@@ -330,6 +330,10 @@ export function SeoDashboardPage() {
           setSiteSheetOpen(false)
           await reloadSites(saved.id)
         }}
+        onWpSaved={async (saved) => {
+          setEditingSite((prev) => (prev && prev.id === saved.id ? saved : prev))
+          await reloadSites(saved.id)
+        }}
         onDeleted={async () => {
           setSiteSheetOpen(false)
           await reloadSites()

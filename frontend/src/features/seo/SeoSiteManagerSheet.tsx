@@ -24,12 +24,14 @@ import {
   Textarea,
 } from '../../components/ui'
 import { extractApiError } from '../../lib/utils'
+import { validateSiteWpCredentialsSubmission } from './seo-validation'
 
 interface SeoSiteManagerSheetProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   site: SeoSite | null
   onSaved: (site: SeoSite) => Promise<void> | void
+  onWpSaved?: (site: SeoSite) => Promise<void> | void
   onDeleted?: (siteId: number) => Promise<void> | void
   canDelete?: boolean
 }
@@ -101,6 +103,7 @@ interface SeoSiteManagerFormProps {
   onRequestClose: () => void
   onPartialCreate: (site: SeoSite) => void
   onSaved: (site: SeoSite) => Promise<void> | void
+  onWpSaved: (site: SeoSite) => Promise<void> | void
   onDeleted?: (siteId: number) => Promise<void> | void
 }
 
@@ -110,6 +113,7 @@ function SeoSiteManagerForm({
   onRequestClose,
   onPartialCreate,
   onSaved,
+  onWpSaved,
   onDeleted,
 }: SeoSiteManagerFormProps) {
   const [persistedSite, setPersistedSite] = useState<SeoSite | null>(initialSite)
@@ -192,7 +196,7 @@ function SeoSiteManagerForm({
         applicationPassword: '',
       }))
       toast.success('Đã kiểm tra và lưu kết nối WordPress')
-      await onSaved(res.data)
+      await onWpSaved(res.data)
     } catch (err) {
       toast.error(extractApiError(err, 'Không thể kết nối WordPress. Kiểm tra URL, Username hoặc Application Password.'))
     } finally {
@@ -217,13 +221,20 @@ function SeoSiteManagerForm({
     const wpSiteUrl = form.wpSiteUrl.trim()
     const wpUsername = form.wpUsername.trim()
     const applicationPassword = form.applicationPassword.trim()
-    const hasWpPartial = !isEditMode && (Boolean(wpUsername) || Boolean(applicationPassword))
-    const shouldSaveWpOnCreate = !isEditMode && Boolean(wpSiteUrl) && Boolean(wpUsername) && Boolean(applicationPassword)
+    const wpValidation = validateSiteWpCredentialsSubmission({
+      isEditMode,
+      persistedWpUsername: persistedSite?.wpUsername,
+      wpSiteUrl,
+      wpUsername,
+      applicationPassword,
+    })
 
-    if (hasWpPartial && !shouldSaveWpOnCreate) {
-      toast.error('Để kết nối WordPress ngay khi tạo, vui lòng nhập đủ WordPress Site URL, Username và Application Password')
+    if (!wpValidation.ok) {
+      toast.error(wpValidation.error)
       return
     }
+
+    const shouldSaveWp = wpValidation.shouldSaveWp
 
     const brandProfile: Partial<SeoBrandProfile> = {
       brandName: form.brandName.trim() || trimmedName,
@@ -249,6 +260,37 @@ function SeoSiteManagerForm({
           brandProfile,
           isDefault: form.isDefault,
         })
+
+        if (shouldSaveWp) {
+          try {
+            const wpRes = await seoApi.saveSiteWordPress(persistedSite.id, {
+              siteUrl: wpSiteUrl,
+              username: wpUsername,
+              applicationPassword,
+            })
+            setPersistedSite(wpRes.data)
+            setForm((prev) => ({
+              ...prev,
+              wpSiteUrl: wpRes.data.wpSiteUrl,
+              wpUsername: wpRes.data.wpUsername,
+              applicationPassword: '',
+            }))
+            toast.success(`Đã cập nhật website "${wpRes.data.name}" và lưu kết nối WordPress`)
+            await onSaved(wpRes.data)
+            return
+          } catch (wpErr) {
+            setPersistedSite(updatedRes.data)
+            await onWpSaved(updatedRes.data)
+            toast.error(
+              extractApiError(
+                wpErr,
+                'Đã lưu thông tin website nhưng kiểm tra kết nối WordPress thất bại. Vui lòng kiểm tra lại thông tin WordPress.',
+              ),
+            )
+            return
+          }
+        }
+
         toast.success(`Đã cập nhật website "${updatedRes.data.name}"`)
         await onSaved(updatedRes.data)
         return
@@ -264,7 +306,7 @@ function SeoSiteManagerForm({
       })
 
       const createdSite = createdRes.data
-      if (shouldSaveWpOnCreate) {
+      if (shouldSaveWp) {
         try {
           const wpRes = await seoApi.saveSiteWordPress(createdSite.id, {
             siteUrl: wpSiteUrl,
@@ -688,6 +730,7 @@ export function SeoSiteManagerSheet({
   onOpenChange,
   site,
   onSaved,
+  onWpSaved,
   onDeleted,
   canDelete = true,
 }: SeoSiteManagerSheetProps) {
@@ -719,6 +762,14 @@ export function SeoSiteManagerSheet({
             onSaved={async (savedSite) => {
               setPartialCreatedSite(null)
               await onSaved(savedSite)
+            }}
+            onWpSaved={async (savedSite) => {
+              setPartialCreatedSite(null)
+              if (onWpSaved) {
+                await onWpSaved(savedSite)
+              } else {
+                await onSaved(savedSite)
+              }
             }}
             onDeleted={async (deletedSiteId) => {
               setPartialCreatedSite(null)

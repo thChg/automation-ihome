@@ -79,3 +79,42 @@ export function pickInitialSiteId(
   const defaultSite = sites.find((site) => Boolean(site.isDefault))
   return defaultSite ? defaultSite.id : (sites[0]?.id ?? null)
 }
+
+export type SiteWpCredentialsSubmission =
+  | { ok: true; shouldSaveWp: boolean }
+  | { ok: false; error: string }
+
+/**
+ * Determines whether the primary site form submit should also call saveSiteWordPress,
+ * or reject incomplete WordPress credentials in both Create and Edit modes.
+ */
+export function validateSiteWpCredentialsSubmission(params: {
+  isEditMode: boolean
+  persistedWpUsername?: string | null
+  wpSiteUrl: string
+  wpUsername: string
+  applicationPassword: string
+}): SiteWpCredentialsSubmission {
+  const wpSiteUrl = params.wpSiteUrl.trim()
+  const wpUsername = params.wpUsername.trim()
+  const applicationPassword = params.applicationPassword.trim()
+
+  const wantsWpSave = params.isEditMode
+    ? Boolean(applicationPassword) || wpUsername !== (params.persistedWpUsername ?? '').trim()
+    : Boolean(wpUsername) || Boolean(applicationPassword)
+
+  if (!wantsWpSave) {
+    return { ok: true, shouldSaveWp: false }
+  }
+
+  if (!wpSiteUrl || !wpUsername || !applicationPassword) {
+    return {
+      ok: false,
+      error: params.isEditMode
+        ? 'Để cập nhật kết nối WordPress, vui lòng nhập đầy đủ WordPress Site URL, Username và Application Password'
+        : 'Để kết nối WordPress ngay khi tạo, vui lòng nhập đủ WordPress Site URL, Username và Application Password',
+    }
+  }
+
+  return { ok: true, shouldSaveWp: true }
+}
