@@ -1037,7 +1037,12 @@ seoRoutes.post('/tasks/:id/retry', async (context) => {
     throw new HTTPException(400, { message: 'Chỉ có thể chạy lại các URL đang ở trạng thái FAILED' })
   }
 
-  const activeRun = await findActiveSeoRun(context.env.DB, { siteId: task.site_id ?? undefined })
+  const targetSite = task.site_id !== null
+    ? await getSeoSiteById(context.env.DB, task.site_id)
+    : await resolveTargetSite(context.env, context.get('user').id)
+  const activeRun = targetSite
+    ? await findActiveRunForSiteRecord(context.env.DB, targetSite)
+    : await findActiveSeoRun(context.env.DB, { siteId: task.site_id as number })
   if (activeRun) {
     throw new HTTPException(409, { message: `Đợt chạy SEO #${activeRun.id} đang hoạt động. Vui lòng đợi hoàn tất.` })
   }

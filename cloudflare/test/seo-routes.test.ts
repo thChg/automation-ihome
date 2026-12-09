@@ -1009,6 +1009,71 @@ describe('Multi-site SEO routes & legacy integration compatibility', () => {
     expect(conflictRetryRes.status).toBe(409)
   })
 
+  it('POST /tasks/:id/retry on legacy site_id IS NULL task resolves default site lock and is not blocked by Site 2 active run', async () => {
+    const { db, sqlite } = createTestD1()
+    const { app, env, workflowCreate } = buildTestApp(db)
+
+    // Create Site 1 (default) & Site 2
+    const s1 = (await (await app.fetch(
+      new Request('http://localhost/api/automation/seo/sites', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Site 1', gscSiteUrl: 'sc-domain:site1.vn' }),
+      }),
+      env,
+    )).json()) as { id: number }
+
+    const s2 = (await (await app.fetch(
+      new Request('http://localhost/api/automation/seo/sites', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Site 2', gscSiteUrl: 'sc-domain:site2.vn' }),
+      }),
+      env,
+    )).json()) as { id: number }
+
+    const now = new Date().toISOString()
+    const job1 = sqlite.prepare(`SELECT id FROM automation_jobs WHERE site_id = ?`).get(s1.id) as { id: number }
+    const job2 = sqlite.prepare(`SELECT id FROM automation_jobs WHERE site_id = ?`).get(s2.id) as { id: number }
+
+    sqlite.prepare(`
+      INSERT INTO automation_executions (id, execution_id, job_id, status, trigger_type, input_snapshot, created_at, updated_at)
+      VALUES
+        (1, 'e-legacy', ?, 'SUCCESS', 'MANUAL', '{}', ?, ?),
+        (2, 'e-site2', ?, 'RUNNING', 'MANUAL', '{}', ?, ?)
+    `).run(job1.id, now, now, job2.id, now, now)
+
+    // Legacy run (site_id = NULL, PARTIAL_FAILED) & active Site 2 run (site_id = s2.id, RUNNING)
+    sqlite.prepare(`
+      INSERT INTO seo_optimization_runs (id, execution_id, site_id, site_url, mode, dry_run, status, started_at)
+      VALUES
+        (1, 1, NULL, 'sc-domain:site1.vn', 'SYNC_AND_OPTIMIZE', 1, 'PARTIAL_FAILED', ?),
+        (2, 2, ?, 'sc-domain:site2.vn', 'SYNC_AND_OPTIMIZE', 1, 'RUNNING', ?)
+    `).run(now, s2.id, now)
+
+    // Legacy FAILED task with site_id = NULL
+    sqlite.prepare(`
+      INSERT INTO seo_url_tasks (id, run_id, site_id, url, issue_type, status, created_at, updated_at)
+      VALUES (100, 1, NULL, 'https://site1.vn/legacy-fail/', 'LOW_CTR', 'FAILED', ?, ?)
+    `).run(now, now)
+
+    // Retrying legacy task must NOT be blocked by Site 2's active run
+    const retryRes = await app.fetch(
+      new Request('http://localhost/api/automation/seo/tasks/100/retry', { method: 'POST' }),
+      env,
+    )
+    expect(retryRes.status).toBe(202)
+    expect(workflowCreate).toHaveBeenCalledTimes(1)
+
+    // Subsequent retry while legacy run is RUNNING on default site returns 409
+    sqlite.prepare(`UPDATE seo_url_tasks SET status = 'FAILED' WHERE id = 100`).run()
+    const conflictRes = await app.fetch(
+      new Request('http://localhost/api/automation/seo/tasks/100/retry', { method: 'POST' }),
+      env,
+    )
+    expect(conflictRes.status).toBe(409)
+  })
+
   it('legacy integrations endpoints sync WordPress credentials and GSC property to the target siteId or default site', async () => {
     const { db, sqlite } = createTestD1()
     const { app, env } = buildTestApp(db)
