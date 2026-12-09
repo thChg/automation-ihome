@@ -288,6 +288,209 @@ describe('API automation jobs & integrations routes', () => {
     expect(delRes.status).toBe(200)
   })
 
+  it('validates, persists, syncs, and clears siteId on POST/PATCH /jobs without attaching to ZALO_MESSAGING', async () => {
+    const { db, sqlite } = createTestD1()
+    const env = makeEnv(db)
+    const { userId, cookie } = await registerAndActivateAdmin(env, sqlite, 'multisite-jobs@ihomestore.vn', 'JobsPass123')
+
+    const now = new Date().toISOString()
+    sqlite.prepare(`
+      INSERT INTO seo_sites (id, slug, name, gsc_site_url, wp_site_url, brand_profile_json, is_default, status, created_by, created_at, updated_at)
+      VALUES
+        (1, 'ihomestore', 'iHome Store', 'sc-domain:ihomestore.vn', 'https://ihomestore.vn', '{"brandName":"iHome Store","slugPrefix":"ihome","mcpNamespace":"ihome"}', 1, 'ACTIVE', ?, ?, ?),
+        (2, 'bepxanh', 'Bếp Xanh', 'https://bepxanh.vn/', 'https://bepxanh.vn', '{"brandName":"Bếp Xanh","slugPrefix":"bepxanh","mcpNamespace":"bepxanh"}', 0, 'ACTIVE', ?, ?, ?),
+        (3, 'archived-site', 'Archived Site', '', 'https://archived.vn', '{}', 0, 'ARCHIVED', ?, ?, ?)
+    `).run(userId, now, now, userId, now, now, userId, now, now)
+
+    // Invalid siteId -> 400
+    for (const invalidSiteId of [-1, 0, 1.5, 'abc']) {
+      const badRes = await api.fetch(
+        new Request('http://localhost/api/automation/jobs', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            name: 'Invalid Site Job',
+            jobType: 'SEO_ARTICLE_GENERATION',
+            scheduleType: 'DAILY',
+            siteId: invalidSiteId,
+            jobConfig: { spreadsheetId: 's1' },
+          }),
+        }),
+        env,
+      )
+      expect(badRes.status).toBe(400)
+    }
+
+    // Conflicting body.siteId vs jobConfig.siteId -> 400
+    const conflictRes = await api.fetch(
+      new Request('http://localhost/api/automation/jobs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          name: 'Conflicting Site Job',
+          jobType: 'SEO_ARTICLE_GENERATION',
+          scheduleType: 'DAILY',
+          siteId: 1,
+          jobConfig: { spreadsheetId: 's1', siteId: 2 },
+        }),
+      }),
+      env,
+    )
+    expect(conflictRes.status).toBe(400)
+
+    // Non-existent or ARCHIVED site -> 404
+    for (const missingSiteId of [999, 3]) {
+      const notFoundRes = await api.fetch(
+        new Request('http://localhost/api/automation/jobs', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            name: 'Missing Site Job',
+            jobType: 'SEO_ARTICLE_GENERATION',
+            scheduleType: 'DAILY',
+            siteId: missingSiteId,
+            jobConfig: { spreadsheetId: 's1' },
+          }),
+        }),
+        env,
+      )
+      expect(notFoundRes.status).toBe(404)
+    }
+
+    // POST with top-level siteId persists site_id and syncs jobConfig.siteId
+    const createTopRes = await api.fetch(
+      new Request('http://localhost/api/automation/jobs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          name: 'Bếp Xanh Articles',
+          jobType: 'SEO_ARTICLE_GENERATION',
+          scheduleType: 'DAILY',
+          siteId: 2,
+          jobConfig: { spreadsheetId: 'sheet-bx', sheetName: 'Keywords' },
+        }),
+      }),
+      env,
+    )
+    expect(createTopRes.status).toBe(201)
+    const createdTop = (await createTopRes.json()) as { id: number; siteId: number | null; jobConfig: Record<string, unknown> }
+    expect(createdTop.siteId).toBe(2)
+    expect(createdTop.jobConfig.siteId).toBe(2)
+
+    // POST with jobConfig.siteId persists site_id
+    const createCfgRes = await api.fetch(
+      new Request('http://localhost/api/automation/jobs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          name: 'Bếp Xanh GSC',
+          jobType: 'SEO_GSC_OPTIMIZATION',
+          scheduleType: 'WEEKLY',
+          jobConfig: { siteId: 2, dryRun: true },
+        }),
+      }),
+      env,
+    )
+    expect(createCfgRes.status).toBe(201)
+    const createdCfg = (await createCfgRes.json()) as { id: number; siteId: number | null; jobConfig: Record<string, unknown> }
+    expect(createdCfg.siteId).toBe(2)
+    expect(createdCfg.jobConfig.siteId).toBe(2)
+
+    // ZALO_MESSAGING never attaches site_id
+    const zaloRes = await api.fetch(
+      new Request('http://localhost/api/automation/jobs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          name: 'Zalo Broadcast',
+          jobType: 'ZALO_MESSAGING',
+          scheduleType: 'DAILY',
+          siteId: 2,
+          jobConfig: { groupId: 'g-1', siteId: 2 },
+        }),
+      }),
+      env,
+    )
+    expect(zaloRes.status).toBe(201)
+    const zaloJob = (await zaloRes.json()) as { id: number; siteId: number | null; jobConfig: Record<string, unknown> }
+    expect(zaloJob.siteId).toBeNull()
+    expect(zaloJob.jobConfig.siteId).toBeUndefined()
+
+    // PATCH updates siteId and syncs jobConfig.siteId
+    const patchSwitchRes = await api.fetch(
+      new Request(`http://localhost/api/automation/jobs/${createdTop.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ siteId: 1 }),
+      }),
+      env,
+    )
+    expect(patchSwitchRes.status).toBe(200)
+    const switched = (await patchSwitchRes.json()) as { siteId: number | null; jobConfig: Record<string, unknown> }
+    expect(switched.siteId).toBe(1)
+    expect(switched.jobConfig.siteId).toBe(1)
+
+    // PATCH without siteId preserves existing site_id even when updating jobConfig
+    const patchCfgRes = await api.fetch(
+      new Request(`http://localhost/api/automation/jobs/${createdTop.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ name: 'Renamed Job', jobConfig: { spreadsheetId: 'sheet-bx-2' } }),
+      }),
+      env,
+    )
+    expect(patchCfgRes.status).toBe(200)
+    const renamed = (await patchCfgRes.json()) as { name: string; siteId: number | null; jobConfig: Record<string, unknown> }
+    expect(renamed.name).toBe('Renamed Job')
+    expect(renamed.siteId).toBe(1)
+    expect(renamed.jobConfig).toEqual({ spreadsheetId: 'sheet-bx-2', siteId: 1 })
+
+    // PATCH validation: 400 on invalid/conflicting siteId, 404 on missing/archived site
+    const patchBadRes = await api.fetch(
+      new Request(`http://localhost/api/automation/jobs/${createdTop.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ siteId: 0 }),
+      }),
+      env,
+    )
+    expect(patchBadRes.status).toBe(400)
+
+    const patchConflictRes = await api.fetch(
+      new Request(`http://localhost/api/automation/jobs/${createdTop.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ siteId: 1, jobConfig: { siteId: 2 } }),
+      }),
+      env,
+    )
+    expect(patchConflictRes.status).toBe(400)
+
+    const patchArchivedRes = await api.fetch(
+      new Request(`http://localhost/api/automation/jobs/${createdTop.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ siteId: 3 }),
+      }),
+      env,
+    )
+    expect(patchArchivedRes.status).toBe(404)
+
+    // PATCH with siteId: null clears site_id and removes jobConfig.siteId
+    const patchClearRes = await api.fetch(
+      new Request(`http://localhost/api/automation/jobs/${createdTop.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ siteId: null }),
+      }),
+      env,
+    )
+    expect(patchClearRes.status).toBe(200)
+    const cleared = (await patchClearRes.json()) as { siteId: number | null; jobConfig: Record<string, unknown> }
+    expect(cleared.siteId).toBeNull()
+    expect(cleared.jobConfig.siteId).toBeUndefined()
+  })
+
   it('connects WordPress/AI/Zalo/Google integrations, syncs GSC property to SEO jobs, and disconnects cleanly', async () => {
     const { db, sqlite } = createTestD1()
     const env = makeEnv(db)
