@@ -4,7 +4,8 @@ import { integrationCredentials } from '../integrations'
 import type { CloudflareEnv } from '../types'
 import { sendZaloGroupTextMessage } from '../zalo'
 import { mergeFaqIntoContent, validateSeoProposal } from './guardrails'
-import type { SeoActionScope, SeoAiProposal, SeoWpSnapshot } from './types'
+import { getSeoSiteById } from './sites'
+import type { SeoActionScope, SeoAiProposal, SeoPostType, SeoWpSnapshot } from './types'
 import type { WordPressSeoAdapter } from './wp-adapter'
 
 export class GuardrailViolationError extends Error {
@@ -44,15 +45,18 @@ export async function applyTaskToWordPress(
   input: ApplyTaskInput,
 ): Promise<ApplyTaskResult> {
   const task = await env.DB.prepare(`
-    SELECT id, run_id, url, wp_post_id, post_type, has_existing_faq, status, before_json, proposal_json
-    FROM seo_url_tasks
-    WHERE id = ?
+    SELECT t.id, t.run_id, COALESCE(t.site_id, r.site_id) AS site_id, t.url, t.wp_post_id, t.post_type,
+           t.has_existing_faq, t.status, t.before_json, t.proposal_json
+    FROM seo_url_tasks t
+    LEFT JOIN seo_optimization_runs r ON r.id = t.run_id
+    WHERE t.id = ?
   `).bind(input.taskId).first<{
     id: number
     run_id: number
+    site_id: number | null
     url: string
     wp_post_id: number | null
-    post_type: 'post' | 'product' | null
+    post_type: SeoPostType | null
     has_existing_faq: number
     status: string
     before_json: string | null
@@ -64,6 +68,8 @@ export async function applyTaskToWordPress(
   if (!task.wp_post_id || !task.post_type || !task.before_json || !task.proposal_json) {
     throw new HTTPException(400, { message: 'Task thiếu snapshot hoặc đề xuất AI để áp dụng' })
   }
+
+  const site = task.site_id ? await getSeoSiteById(env.DB, task.site_id) : null
 
   const snapshot = JSON.parse(task.before_json) as SeoWpSnapshot
   const baseProposal = JSON.parse(task.proposal_json) as SeoAiProposal
@@ -100,6 +106,7 @@ export async function applyTaskToWordPress(
     proposal: effectiveProposal,
     minConfidenceScore: isAuto ? (input.minConfidenceScore ?? 80) : 0,
     allowReplaceFaq: Boolean(overrides.replaceExistingFaq),
+    brandProfile: site?.brandProfile,
   })
 
   if (!validation.passed) {
@@ -150,12 +157,13 @@ export async function applyTaskToWordPress(
 
   const historyRow = await env.DB.prepare(`
     INSERT INTO seo_optimization_history
-      (task_id, wp_post_id, post_type, url, action_scope, before_json, after_json, ai_reasoning,
+      (task_id, site_id, wp_post_id, post_type, url, action_scope, before_json, after_json, ai_reasoning,
        applied_by, applied_at, baseline_clicks, baseline_impressions, baseline_ctr, baseline_position)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING id
   `).bind(
     task.id,
+    task.site_id ?? null,
     snapshot.wpPostId,
     snapshot.postType,
     task.url,
@@ -175,9 +183,10 @@ export async function applyTaskToWordPress(
   await env.DB.batch([
     env.DB.prepare(`
       UPDATE seo_url_tasks
-      SET action_scope = ?, status = 'APPLIED', current_step = 'APPLIED', proposal_json = ?, guardrail_issues = '[]', updated_at = ?
+      SET site_id = COALESCE(site_id, ?), action_scope = ?, status = 'APPLIED', current_step = 'APPLIED',
+          proposal_json = ?, guardrail_issues = '[]', updated_at = ?
       WHERE id = ?
-    `).bind(finalScope, json(effectiveProposal), ts, task.id),
+    `).bind(task.site_id ?? null, finalScope, json(effectiveProposal), ts, task.id),
     env.DB.prepare(`
       INSERT INTO seo_task_logs (task_id, level, step_name, message, metadata, created_at)
       VALUES (?, 'INFO', 'apply-wp', ?, ?, ?)
@@ -263,6 +272,7 @@ export async function sendZaloRunSummary(
   env: CloudflareEnv,
   input: {
     runId: number
+    siteName?: string
     dryRun: boolean
     totalUrls: number
     appliedUrls: number
@@ -280,8 +290,9 @@ export async function sendZaloRunSummary(
   if (!credentials?.accessToken) return { sent: 0, failed: 0 }
 
   const modeLabel = input.dryRun ? 'Dry-Run (Chạy thử)' : 'Live'
+  const siteLabel = input.siteName?.trim() ? `${input.siteName.trim()} SEO` : 'iHome SEO'
   const lines = [
-    `[iHome SEO] Hoàn tất Run #${input.runId} (${modeLabel})`,
+    `[${siteLabel}] Hoàn tất Run #${input.runId} (${modeLabel})`,
     `- Tổng URL phân tích: ${input.totalUrls}`,
     `- Đã tự áp dụng: ${input.appliedUrls}`,
     `- Chờ duyệt / Review: ${input.pendingApprovalUrls}`,

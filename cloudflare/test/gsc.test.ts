@@ -70,6 +70,15 @@ describe('classifyAndRankCandidates', () => {
     expect(results[0].issueType).toBe('QUICK_WIN')
     expect(Number.isFinite(results[0].opportunityScore)).toBe(true)
   })
+
+  it('excludes per-site extraExcludedPrefixes when classifying candidates', () => {
+    const current = [
+      { url: 'https://bepxanh.vn/promo/flash-sale/', clicks: 2, impressions: 900, ctr: 0.002, position: 2 },
+      { url: 'https://bepxanh.vn/bep-tu-bosch/', clicks: 4, impressions: 600, ctr: 0.006, position: 3 },
+    ]
+    const results = classifyAndRankCandidates(current, [], DEFAULT_SEO_JOB_CONFIG, new Set(), ['/promo/'])
+    expect(results.map((r) => r.url)).toEqual(['https://bepxanh.vn/bep-tu-bosch/'])
+  })
 })
 
 describe('evaluateImpactStatus', () => {

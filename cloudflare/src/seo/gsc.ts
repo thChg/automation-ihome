@@ -254,6 +254,7 @@ export function classifyAndRankCandidates(
   previous: GscPageMetric[],
   config: SeoJobConfig,
   blockedUrls: Set<string>,
+  extraExcludedPrefixes?: string[],
 ): GscCandidateUrl[] {
   const normalizedBlocked = new Set<string>()
   for (const url of blockedUrls) {
@@ -287,7 +288,7 @@ export function classifyAndRankCandidates(
     } catch {
       continue
     }
-    if (seen.has(norm) || normalizedBlocked.has(norm) || isUnsupportedSeoUrl(norm)) continue
+    if (seen.has(norm) || normalizedBlocked.has(norm) || isUnsupportedSeoUrl(norm, extraExcludedPrefixes)) continue
     seen.add(norm)
 
     const prev = prevByNorm.get(norm) || { clicks: 0, impressions: 0, ctr: 0, position: 0 }
