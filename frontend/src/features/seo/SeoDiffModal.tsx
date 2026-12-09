@@ -22,6 +22,7 @@ import { SeoMetaReadonlyField } from './SeoMetaReadonlyField'
 
 interface SeoDiffModalProps {
   task: SeoUrlTask
+  siteWpUrl?: string
   busy: boolean
   error: string
   onClose: () => void
@@ -35,7 +36,17 @@ interface SeoDiffModalProps {
   onReject: () => void
 }
 
-export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }: SeoDiffModalProps) {
+function extractValidOrigin(rawUrl?: string | null): string | null {
+  if (!rawUrl) return null
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : null
+  } catch {
+    return null
+  }
+}
+
+export function SeoDiffModal({ task, siteWpUrl, busy, error, onClose, onApprove, onReject }: SeoDiffModalProps) {
   const before = task.beforeJson
   const proposal = task.proposalJson
   const isProduct = task.postType === 'product' || before?.postType === 'product'
@@ -52,14 +63,8 @@ export function SeoDiffModal({ task, busy, error, onClose, onApprove, onReject }
   const { titleHasAmp, descHasAmp, titleValid, descValid } = validateSeoMetaDraft(seoTitle, seoDescription)
   const canEditFaq = !isProduct && !hasFlatsome && Boolean(faqHtml.trim())
 
-  const wpOrigin = (() => {
-    try {
-      return new URL(task.url).origin
-    } catch {
-      return 'https://ihomestore.vn'
-    }
-  })()
-  const wpAdminEditUrl = task.wpPostId ? `${wpOrigin}/wp-admin/post.php?post=${task.wpPostId}&action=edit` : null
+  const wpOrigin = extractValidOrigin(task.url) ?? extractValidOrigin(siteWpUrl)
+  const wpAdminEditUrl = task.wpPostId && wpOrigin ? `${wpOrigin}/wp-admin/post.php?post=${task.wpPostId}&action=edit` : null
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>

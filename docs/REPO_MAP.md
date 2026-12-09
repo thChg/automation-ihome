@@ -123,5 +123,5 @@
 - `frontend/src/features/automation/`: `AutomationIntegrationsPage.tsx`, `AutomationJobsPage.tsx`, `AutomationPage.tsx`, `JobDraftForm.tsx`, `index.ts`, `jobDraft.ts`
 - `frontend/src/features/automation/integrations/`: `AiIntegrationSheet.tsx`, `GoogleIntegrationSheet.tsx`, `WordPressIntegrationSheet.tsx`, `ZaloIntegrationSheet.tsx`
 - `frontend/src/features/profile/`: `ProfilePage.tsx`, `index.ts`
-- `frontend/src/features/seo/`: `SeoDashboardPage.tsx`, `SeoDiffModal.tsx`, `SeoHistoryDiffModal.tsx`, `SeoHistoryTable.tsx`, `SeoKpiCards.tsx`, `SeoMetaReadonlyField.tsx`, `SeoQuickSettingsSheet.tsx`, `SeoRunMonitor.tsx`, `SeoTaskLogsSheet.tsx`, `SeoTasksTable.tsx`, `SeoTrackedArticlesTable.tsx`, `SeoTrendChart.tsx`, `index.ts`, `seo-validation.ts`, `useSeoDashboard.ts`
+- `frontend/src/features/seo/`: `SeoDashboardPage.tsx`, `SeoDiffModal.tsx`, `SeoHistoryDiffModal.tsx`, `SeoHistoryTable.tsx`, `SeoKpiCards.tsx`, `SeoMetaReadonlyField.tsx`, `SeoQuickSettingsSheet.tsx`, `SeoRunMonitor.tsx`, `SeoSiteManagerSheet.tsx`, `SeoTaskLogsSheet.tsx`, `SeoTasksTable.tsx`, `SeoTrackedArticlesTable.tsx`, `SeoTrendChart.tsx`, `index.ts`, `seo-validation.ts`, `useSeoDashboard.ts`
 - `frontend/src/features/users/`: `UsersPage.tsx`, `index.ts`
