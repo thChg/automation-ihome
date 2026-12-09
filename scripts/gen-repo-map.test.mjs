@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import {
+  extractD1Tables,
   extractHonoRoutes,
   generateRepoMap,
   joinRoutePath,
@@ -63,6 +64,9 @@ describe('generateRepoMap & CLI --check', () => {
     assert.match(first, /POST \| `\/api\/auth\/login`/)
     assert.match(first, /POST \| `\/api\/automation\/seo\/runs\/:id\/cancel`/)
     assert.match(first, /`users`/)
+    assert.match(first, /`seo_sites`/)
+    assert.match(first, /`seo_tracked_articles`/)
+    assert.doesNotMatch(first, /`seo_tracked_articles_new`/)
     assert.match(first, /`seo_optimization_runs`/)
     assert.match(first, /`SEO_OPT_WORKFLOW`/)
     assert.match(first, /`\/seo`/)
@@ -90,6 +94,39 @@ describe('generateRepoMap & CLI --check', () => {
           stdio: 'pipe',
         })
       })
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('extractD1Tables and generateRepoMap exclude dropped or renamed transient rebuild tables', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'repo-map-d1-'))
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'cloudflare/migrations'), { recursive: true })
+      fs.mkdirSync(path.join(tmpDir, 'cloudflare/src'), { recursive: true })
+      fs.mkdirSync(path.join(tmpDir, 'frontend/src/api'), { recursive: true })
+      fs.mkdirSync(path.join(tmpDir, 'frontend/src/features'), { recursive: true })
+      fs.writeFileSync(
+        path.join(tmpDir, 'cloudflare/migrations/0002_seo_optimization.sql'),
+        'CREATE TABLE IF NOT EXISTS seo_tracked_articles (id INTEGER PRIMARY KEY);\n',
+      )
+      fs.writeFileSync(
+        path.join(tmpDir, 'cloudflare/migrations/0003_multi_site.sql'),
+        [
+          'CREATE TABLE IF NOT EXISTS seo_sites (id INTEGER PRIMARY KEY);',
+          'CREATE TABLE seo_tracked_articles_new (id INTEGER PRIMARY KEY);',
+          'DROP TABLE seo_tracked_articles;',
+          'ALTER TABLE seo_tracked_articles_new RENAME TO seo_tracked_articles;',
+        ].join('\n'),
+      )
+
+      const tables = extractD1Tables(tmpDir)
+      assert.deepEqual(tables.map((t) => t.table), ['seo_sites', 'seo_tracked_articles'])
+
+      const map = generateRepoMap(tmpDir)
+      assert.match(map, /`seo_sites`/)
+      assert.match(map, /`seo_tracked_articles`/)
+      assert.doesNotMatch(map, /seo_tracked_articles_new/)
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }

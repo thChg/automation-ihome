@@ -130,19 +130,106 @@ function extractApiRoutes(rootDir) {
   return routes
 }
 
-function extractD1Tables(rootDir) {
+function stripSqlCommentsAndLiterals(sql) {
+  let out = ''
+  let inSingle = false
+  let inDouble = false
+  let i = 0
+  while (i < sql.length) {
+    const ch = sql[i]
+    const next = sql[i + 1]
+    if (inSingle) {
+      if (ch === "'" && next === "'") {
+        i += 2
+        continue
+      }
+      if (ch === "'") {
+        inSingle = false
+        out += "'"
+      }
+      i += 1
+      continue
+    }
+    if (inDouble) {
+      out += ch
+      if (ch === '"' && next === '"') {
+        out += next
+        i += 2
+        continue
+      }
+      if (ch === '"') inDouble = false
+      i += 1
+      continue
+    }
+    if (ch === '-' && next === '-') {
+      i += 2
+      while (i < sql.length && sql[i] !== '\n') i += 1
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      i += 2
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1
+      i += 2
+      continue
+    }
+    if (ch === "'") {
+      inSingle = true
+      out += "'"
+      i += 1
+      continue
+    }
+    if (ch === '"') {
+      inDouble = true
+      out += ch
+      i += 1
+      continue
+    }
+    out += ch
+    i += 1
+  }
+  return out
+}
+
+function normalizeSqlIdent(raw) {
+  return raw.replace(/^["`\[]|["`\]]$/g, '')
+}
+
+export function extractD1Tables(rootDir) {
   const migDir = path.join(rootDir, 'cloudflare/migrations')
   if (!fs.existsSync(migDir)) return []
   const files = fs.readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort()
-  const tables = []
-  const tableRe = /CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+([A-Za-z_][\w]*)/gi
+  const tableMap = new Map()
+  const ident = '(?:"[^"]+"|`[^`]+`|\\[[^\\]]+\\]|[A-Za-z_][\\w]*)'
+  const ddlRe = new RegExp(
+    `\\bCREATE\\s+(?:(TEMP|TEMPORARY)\\s+)?TABLE(?:\\s+IF\\s+NOT\\s+EXISTS)?\\s+(${ident})`
+      + `|\\bDROP\\s+TABLE(?:\\s+IF\\s+EXISTS)?\\s+(${ident})`
+      + `|\\bALTER\\s+TABLE\\s+(${ident})\\s+RENAME\\s+TO\\s+(${ident})`,
+    'gi',
+  )
   for (const file of files) {
-    const sql = fs.readFileSync(path.join(migDir, file), 'utf8')
-    for (const match of sql.matchAll(tableRe)) {
-      tables.push({ table: match[1], migration: `cloudflare/migrations/${file}` })
+    const rawSql = fs.readFileSync(path.join(migDir, file), 'utf8')
+    const sql = stripSqlCommentsAndLiterals(rawSql)
+    const migration = `cloudflare/migrations/${file}`
+    for (const match of sql.matchAll(ddlRe)) {
+      if (match[2]) {
+        if (match[1]) continue
+        const name = normalizeSqlIdent(match[2])
+        if (!tableMap.has(name)) {
+          tableMap.set(name, { table: name, migration })
+        }
+      } else if (match[3]) {
+        const name = normalizeSqlIdent(match[3])
+        tableMap.delete(name)
+      } else if (match[4] && match[5]) {
+        const oldName = normalizeSqlIdent(match[4])
+        const newName = normalizeSqlIdent(match[5])
+        const prev = tableMap.get(oldName)
+        tableMap.delete(oldName)
+        tableMap.set(newName, { table: newName, migration: prev ? prev.migration : migration })
+      }
     }
   }
-  return tables
+  return [...tableMap.values()]
 }
 
 function extractWrangler(rootDir) {
