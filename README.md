@@ -13,12 +13,13 @@ Toàn bộ hệ thống chạy trên nền tảng **Cloudflare** (Workers + D1 +
   - Lên lịch định kỳ (Cron / Hàng tuần / Hàng ngày theo múi giờ `Asia/Ho_Chi_Minh`) hoặc chạy thủ công (**Chạy ngay**).
   - Hỗ trợ 3 loại job: `SEO_ARTICLE_GENERATION` (tạo bài chuẩn SEO từ Google Sheets → AI → WordPress), `SEO_GSC_OPTIMIZATION` (đồng bộ GSC & tối ưu SEO khép kín), và `ZALO_MESSAGING` (gửi tin nhắn nhóm Zalo GMF).
 - **Trung tâm SEO Analytics & Tối ưu khép kín (`/seo`):**
+  - Hỗ trợ **Đa website (Multi-Site):** quản lý nhiều website WordPress + Search Console Property + Brand Profile & Guardrails tách biệt trên cùng workspace; chuyển đổi qua lại trực tiếp trên Site Switcher tại `/seo` hoặc `/configuration`.
   - Biểu đồ xu hướng **28 ngày / 56 ngày** (Clicks, Impressions, CTR, Vị trí TB) so sánh kỳ trước.
   - Tự động phân loại URL cơ hội (`LOW_CTR`, `QUICK_WIN`, `DECAY`) và chấm điểm ưu tiên.
   - **Workflow Live Monitor:** Theo dõi trực tiếp 5 bước chạy, hiển thị lỗi chi tiết, tự động bắn Toast khi hoàn tất và nút **Ngừng chạy** (`Cancel Run`) bất cứ lúc nào.
   - **An toàn Rank Math & Bảo vệ trang bán hàng:** Hỗ trợ chế độ **Dry-Run** (chạy thử chưa ghi WordPress), kiểm duyệt Guardrail (giới hạn ký tự title ≤ 60 / description ≤ 155, cấm ký tự `&` trong meta, khóa `META_ONLY` cho sản phẩm WooCommerce và bài Flatsome UX Builder).
   - **Duyệt Diff & 1-Click Rollback:** Xem so sánh Trước/Sau, chỉnh sửa tay trước khi áp dụng lên WordPress, theo dõi bài mới AI và tự động đánh giá hiệu quả sau 28 ngày (`IMPROVED` / `NO_CHANGE` / `DECLINED`) kèm khôi phục nguyên bản 1 click.
-- **Quản lý tích hợp (`/configuration`):** Cấu hình kết nối tập trung qua Slide-over Drawer cho **Google** (Search Console + Sheets OAuth 2.0), **WordPress** (REST + MCP Adapter), **AI Provider** (OpenAI-compatible), và **Zalo OA**.
+- **Quản lý tích hợp (`/configuration`):** Cấu hình kết nối dùng chung qua Slide-over Drawer cho **Google** (Search Console + Sheets OAuth 2.0), **AI Provider** (OpenAI-compatible), **Zalo OA** và quản lý danh sách **Websites (WordPress & Search Console)** cho từng site.
 
 ---
 
@@ -69,7 +70,7 @@ ihome-automation/
 │   ├── rules/                   # Antigravity conditional rules (cloudflare-backend, frontend-ui)
 │   └── skills/                  # Workspace skills (VD: quy chuẩn Rank Math SEO)
 ├── cloudflare/                  # Backend Worker + Workflows + Queues + D1 migrations
-│   ├── migrations/              # 0001_initial.sql, 0002_seo_optimization.sql
+│   ├── migrations/              # 0001_initial.sql, 0002_seo_optimization.sql, 0003_multi_site.sql
 │   ├── src/
 │   │   ├── index.ts             # Worker entrypoint (fetch, scheduled, queue, workflows)
 │   │   ├── api.ts               # Gắn router gốc /api/*
@@ -111,11 +112,13 @@ npm --prefix cloudflare install
 ```
 
 ### Bước 2: Khởi tạo cơ sở dữ liệu D1 local
-Chạy cả 2 file migration vào D1 local (lưu trong `cloudflare/.wrangler/state/`):
+Chạy đầy đủ các file migration (`0001_initial.sql`, `0002_seo_optimization.sql`, `0003_multi_site.sql`) vào D1 local (lưu trong `cloudflare/.wrangler/state/`):
 
 ```bash
 npm run d1:local
 ```
+
+*(Hoặc chạy lẻ từng migration từ `cloudflare/`: `npm --prefix cloudflare run d1:local:0003`.)*
 
 ### Bước 3: Cấu hình biến môi trường local (`cloudflare/.dev.vars`)
 Sao chép file mẫu và điền thông tin:
@@ -237,6 +240,7 @@ npm run build
    ```bash
    npm --prefix cloudflare run d1:remote
    npm --prefix cloudflare run d1:remote:0002
+   npm --prefix cloudflare run d1:remote:0003
    ```
 3. Thiết lập secrets trên Cloudflare (chạy trong `cloudflare/`):
    ```bash
@@ -266,7 +270,7 @@ Xem thêm chi tiết vận hành Cloudflare tại [cloudflare/README.md](cloudfl
 
 | Triệu chứng | Nguyên nhân & Cách xử lý |
 | --- | --- |
-| Đăng nhập local báo lỗi 500 (`no such table: users`) | Chưa chạy migration D1 local. Chạy `npm --prefix cloudflare run d1:local && npm --prefix cloudflare run d1:local:0002`. |
+| Đăng nhập local báo lỗi 500 (`no such table: users`) | Chưa chạy migration D1 local. Chạy `npm run d1:local` (hoặc chạy lần lượt `d1:local`, `d1:local:0002`, `d1:local:0003` trong `cloudflare/`). |
 | Kết nối Google báo 503 (`Google OAuth environment variables are not configured`) | Chưa điền `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` trong `cloudflare/.dev.vars`, hoặc chưa khởi động lại `npm --prefix cloudflare run dev` sau khi sửa `.dev.vars`. |
 | Biểu đồ GSC bị thiếu nhiều ngày | Kiểm tra lại Property trong **Cấu hình → Google**: chuyển từ URL-prefix (`https://...`) sang Domain Property (`sc-domain:...`), lưu lại rồi bấm **Đồng bộ GSC**. |
 | Bước 4 báo `Chưa kết nối WordPress` | Vào **Cấu hình → WordPress** để nhập Site URL, Username và Application Password trước khi bấm **Đồng bộ & Chạy** (chế độ **Đồng bộ GSC** không cần WordPress). |

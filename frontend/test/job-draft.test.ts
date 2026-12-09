@@ -5,6 +5,7 @@ import { emptyJobDraft } from '../src/features/automation/jobDraft.ts'
 test('emptyJobDraft provides safe default mappings for SEO and Zalo automation jobs', () => {
   const draft = emptyJobDraft()
 
+  assert.equal(draft.siteId, '')
   assert.equal(draft.jobType, 'SEO_ARTICLE_GENERATION')
   assert.equal(draft.scheduleType, 'DAILY')
   assert.equal(draft.publicationMode, 'DRAFT')
