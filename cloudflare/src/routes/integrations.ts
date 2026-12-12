@@ -110,9 +110,36 @@ integrationRoutes.post('/:type/ai', async (context) => {
   ))
 })
 
+function maskApiKeyHint(apiKey: string): string {
+  const trimmed = apiKey.trim()
+  if (trimmed.length <= 8) return '***'
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`
+}
+
+integrationRoutes.post('/serper', async (context) => {
+  const body = await readJson(context)
+  const apiKey = requiredString(body.apiKey, 'apiKey')
+  const saved = await saveIntegration(
+    context.env,
+    context.get('user').id,
+    'SERPER',
+    typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Serper.dev Google Shopping',
+    {
+      provider: 'serper',
+      configured: true,
+      keyHint: maskApiKeyHint(apiKey),
+    },
+    { apiKey },
+  )
+  return context.json({
+    ...saved,
+    connected: true,
+  })
+})
+
 integrationRoutes.patch('/:type/disconnect', async (context) => {
   const type = context.req.param('type').toUpperCase()
-  if (!['GOOGLE', 'AI', 'WORDPRESS', 'ZALO'].includes(type)) throw new HTTPException(400, { message: 'Unsupported integration type' })
+  if (!['GOOGLE', 'AI', 'WORDPRESS', 'ZALO', 'SERPER'].includes(type)) throw new HTTPException(400, { message: 'Unsupported integration type' })
   const row = await context.env.DB.prepare(`
     UPDATE automation_integrations SET status = 'DISCONNECTED', encrypted_credentials = ?, updated_at = ?
     WHERE integration_type = ? RETURNING *

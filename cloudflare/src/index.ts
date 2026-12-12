@@ -4,6 +4,7 @@ import { runScheduler } from './scheduler'
 import { SeoArticleWorkflow } from './execution'
 import { SeoOptimizationRunWorkflow } from './seo/workflow'
 import { SeoDraftWorkflow } from './writer/workflow'
+import { WcProductWorkflow } from './products/workflow'
 import type { CloudflareEnv } from './types'
 
 const worker = {
@@ -24,5 +25,5 @@ const worker = {
   },
 }
 
-export { SeoArticleWorkflow, SeoOptimizationRunWorkflow, SeoDraftWorkflow }
+export { SeoArticleWorkflow, SeoOptimizationRunWorkflow, SeoDraftWorkflow, WcProductWorkflow }
 export default worker

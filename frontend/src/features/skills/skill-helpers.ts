@@ -12,6 +12,7 @@ export const TASK_TYPE_LABELS: Record<AiSkillTaskType, string> = {
   SEO_ARTICLE_WRITING: 'Viết bài SEO',
   SEO_AUDIT_OPTIMIZE: 'Audit & Tối ưu SEO',
   COMPETITOR_RESEARCH: 'Nghiên cứu đối thủ',
+  WOOCOMMERCE_PRODUCT_WRITING: 'Viết sản phẩm WooCommerce',
 }
 
 const BLOCK_SCALAR_RE = /^([>|])([+-])?$/

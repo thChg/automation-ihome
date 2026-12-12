@@ -7,6 +7,7 @@ export interface CloudflareEnv {
   SEO_WORKFLOW: WorkflowBinding<{ executionId: number }>
   SEO_OPT_WORKFLOW: WorkflowBinding<SeoWorkflowParams>
   SEO_DRAFT_WORKFLOW: WorkflowBinding<{ draftIds: number[] }>
+  WC_PRODUCT_WORKFLOW: WorkflowBinding<{ draftId: number }>
   JWT_SECRET: string
   INTEGRATION_ENCRYPTION_KEY: string
   GOOGLE_CLIENT_ID?: string
@@ -18,6 +19,7 @@ export interface CloudflareEnv {
   AI_API_KEY?: string
   AI_BASE_URL?: string
   AI_MODEL?: string
+  SERPER_API_KEY?: string
 }
 
 export interface QueueBinding {

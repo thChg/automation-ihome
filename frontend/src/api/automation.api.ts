@@ -74,7 +74,7 @@ export type CreateAutomationJob = {
 
 export type Integration = {
   id: number
-  integrationType: 'GOOGLE' | 'AI' | 'WORDPRESS' | 'ZALO'
+  integrationType: 'GOOGLE' | 'AI' | 'WORDPRESS' | 'ZALO' | 'SERPER'
   name: string
   status: 'CONNECTED' | 'DISCONNECTED'
   config: Record<string, unknown>
@@ -98,6 +98,7 @@ export const automationApi = {
   saveWordPress: (payload: { name?: string; siteUrl: string; username: string; applicationPassword: string }) => apiClient.post<Integration>('/automation/integrations/wordpress/wordpress', payload),
   saveAi: (payload: { name?: string; baseUrl?: string; model?: string }) => apiClient.post<Integration>('/automation/integrations/ai/ai', payload),
   saveZalo: (payload: { name?: string; oaId?: string }) => apiClient.post<Integration>('/automation/integrations/zalo', payload),
+  saveSerperIntegration: (payload: { apiKey: string; name?: string }) => apiClient.post<Integration>('/automation/integrations/serper', payload),
   disconnectIntegration: (type: Integration['integrationType']) => apiClient.patch<Integration>(`/automation/integrations/${type}/disconnect`),
   googleAuthorize: () => apiClient.get<{ url: string }>('/automation/integrations/google/authorize'),
   googleSheets: (spreadsheetId: string) => apiClient.post<Array<{ title?: string; sheetId?: number }>>('/automation/integrations/google/sheets', { spreadsheetId }),

@@ -6,6 +6,7 @@ import {
   Globe,
   MessageSquare,
   Plus,
+  Search,
   Settings2,
   Unplug,
 } from 'lucide-react'
@@ -30,9 +31,10 @@ import { extractApiError } from '../../lib/utils'
 import { SeoSiteManagerSheet } from '../seo'
 import { AiIntegrationSheet } from './integrations/AiIntegrationSheet'
 import { GoogleIntegrationSheet } from './integrations/GoogleIntegrationSheet'
+import { SerperIntegrationSheet } from './integrations/SerperIntegrationSheet'
 import { ZaloIntegrationSheet } from './integrations/ZaloIntegrationSheet'
 
-type ActiveDrawer = 'google' | 'ai' | 'zalo' | null
+type ActiveDrawer = 'google' | 'ai' | 'zalo' | 'serper' | null
 
 export function AutomationIntegrationsPage() {
   const [integrations, setIntegrations] = useState<Integration[]>([])
@@ -118,6 +120,7 @@ export function AutomationIntegrationsPage() {
   const googleRow = byType('GOOGLE')
   const aiRow = byType('AI')
   const zaloRow = byType('ZALO')
+  const serperRow = byType('SERPER')
 
   const googleScopes = Array.isArray(googleRow?.config?.scopes)
     ? (googleRow.config.scopes as string[])
@@ -125,6 +128,8 @@ export function AutomationIntegrationsPage() {
   const hasGscScope = googleScopes.includes('webmasters.readonly')
   const savedGscSiteUrl =
     typeof googleRow?.config?.gscSiteUrl === 'string' ? googleRow.config.gscSiteUrl : ''
+  const serperKeyHint =
+    typeof serperRow?.config?.keyHint === 'string' ? serperRow.config.keyHint : ''
 
   function openDrawer(key: Exclude<ActiveDrawer, null>) {
     if (key === 'ai') {
@@ -238,6 +243,19 @@ export function AutomationIntegrationsPage() {
       icon: <MessageSquare className="h-5 w-5 text-blue-600 dark:text-blue-400" />,
       connected: Boolean(zaloRow?.connected),
     },
+    {
+      key: 'serper',
+      type: 'SERPER',
+      title: 'Serper.dev (Google Shopping)',
+      subtitle: 'Quét giá đối thủ trên Google Shopping Việt Nam để gợi ý giá bán sản phẩm WooCommerce',
+      summary: serperRow?.connected
+        ? serperKeyHint
+          ? `API Key: ${serperKeyHint}`
+          : 'Đã kết nối Serper.dev'
+        : 'Chưa cấu hình Serper API Key',
+      icon: <Search className="h-5 w-5 text-amber-600 dark:text-amber-400" />,
+      connected: Boolean(serperRow?.connected),
+    },
   ]
 
   return (
@@ -258,13 +276,13 @@ export function AutomationIntegrationsPage() {
         </div>
 
         {loading ? (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            {[1, 2, 3].map((n) => (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+            {[1, 2, 3, 4].map((n) => (
               <Skeleton key={n} className="h-48 rounded-xl" />
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
             {cards.map((item) => (
               <Card key={item.key} className="flex flex-col justify-between">
                 <CardHeader className="space-y-3">
@@ -375,7 +393,11 @@ export function AutomationIntegrationsPage() {
                       {site.isDefault && <Badge variant="default">Mặc định</Badge>}
                       <Badge variant={site.wpStatus === 'CONNECTED' ? 'success' : 'secondary'}>
                         {site.wpStatus === 'CONNECTED' && <CheckCircle2 className="h-3 w-3" />}
-                        {site.wpStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
+                        WP: {site.wpStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
+                      </Badge>
+                      <Badge variant={site.wcStatus === 'CONNECTED' ? 'success' : 'secondary'}>
+                        {site.wcStatus === 'CONNECTED' && <CheckCircle2 className="h-3 w-3" />}
+                        WC: {site.wcStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
                       </Badge>
                     </div>
                   </div>
@@ -472,6 +494,13 @@ export function AutomationIntegrationsPage() {
         onClose={() => setActiveDrawer(null)}
         zalo={zalo}
         setZalo={setZalo}
+        onSaved={refreshIntegrations}
+      />
+
+      <SerperIntegrationSheet
+        open={activeDrawer === 'serper'}
+        onClose={() => setActiveDrawer(null)}
+        serperRow={serperRow}
         onSaved={refreshIntegrations}
       />
 

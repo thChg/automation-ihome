@@ -6,13 +6,15 @@ import {
 } from '../src/features/skills/skill-helpers.ts'
 
 describe('TASK_TYPE_LABELS', () => {
-  it('provides Vietnamese labels for all three AI skill task types', () => {
+  it('provides Vietnamese labels for all four AI skill task types', () => {
     assert.equal(typeof TASK_TYPE_LABELS.SEO_ARTICLE_WRITING, 'string')
     assert.equal(typeof TASK_TYPE_LABELS.SEO_AUDIT_OPTIMIZE, 'string')
     assert.equal(typeof TASK_TYPE_LABELS.COMPETITOR_RESEARCH, 'string')
+    assert.equal(typeof TASK_TYPE_LABELS.WOOCOMMERCE_PRODUCT_WRITING, 'string')
     assert.ok(TASK_TYPE_LABELS.SEO_ARTICLE_WRITING.length > 0)
     assert.ok(TASK_TYPE_LABELS.SEO_AUDIT_OPTIMIZE.length > 0)
     assert.ok(TASK_TYPE_LABELS.COMPETITOR_RESEARCH.length > 0)
+    assert.ok(TASK_TYPE_LABELS.WOOCOMMERCE_PRODUCT_WRITING.length > 0)
   })
 })
 

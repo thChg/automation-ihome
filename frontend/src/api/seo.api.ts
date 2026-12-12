@@ -56,6 +56,7 @@ export interface SeoSite {
   wpSiteUrl: string
   wpUsername: string
   wpStatus: 'CONNECTED' | 'DISCONNECTED'
+  wcStatus?: 'CONNECTED' | 'DISCONNECTED'
   brandProfile: SeoBrandProfile
   isDefault: boolean
   status: 'ACTIVE' | 'ARCHIVED'
@@ -89,6 +90,24 @@ export interface SaveSiteWordPressPayload {
   siteUrl: string
   username: string
   applicationPassword: string
+}
+
+export interface WooCommerceCategory {
+  id: number
+  name: string
+  slug: string
+  parent: number
+  count: number
+}
+
+export interface SaveSiteWooCommercePayload {
+  consumerKey: string
+  consumerSecret: string
+  siteUrl?: string
+}
+
+export interface SaveSiteWooCommerceResponse extends SeoSite {
+  categories: WooCommerceCategory[]
 }
 
 export interface SeoJobConfig {
@@ -329,6 +348,10 @@ export const seoApi = {
     apiClient.patch<SeoSite>(`/automation/seo/sites/${siteId}`, payload),
   saveSiteWordPress: (siteId: number, payload: SaveSiteWordPressPayload) =>
     apiClient.post<SeoSite>(`/automation/seo/sites/${siteId}/wordpress`, payload),
+  saveSiteWooCommerceCredentials: (siteId: number, payload: SaveSiteWooCommercePayload) =>
+    apiClient.post<SaveSiteWooCommerceResponse>(`/automation/seo/sites/${siteId}/woocommerce`, payload),
+  listSiteWooCommerceCategories: (siteId: number) =>
+    apiClient.get<{ categories: WooCommerceCategory[] }>(`/automation/seo/sites/${siteId}/woocommerce/categories`),
   deleteSite: (siteId: number) => apiClient.delete<SeoSite>(`/automation/seo/sites/${siteId}`),
   getConfig: (siteId?: number) =>
     apiClient.get<SeoConfigResponse>(withSiteIdQuery('/automation/seo/config', siteId)),

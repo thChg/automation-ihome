@@ -260,6 +260,66 @@ function compileCompetitorResearchPrompt(
   }
 }
 
+export function compileWooProductPrompt(
+  brand: SeoBrandProfile | null,
+  bundle: ResolvedSkillBundle,
+): CompiledPromptResult {
+  const effectiveBrand = brand ?? DEFAULT_GENERIC_BRAND
+  const langLabel = formatLanguageLabel(effectiveBrand.language || 'vi')
+  const siteTarget = buildSiteTargetLabel(brand)
+  const hotlines = effectiveBrand.allowedHotlines.map((item) => item.trim()).filter(Boolean)
+  const hotlineRule = hotlines.length > 0
+    ? `Chỉ sử dụng hotline ${hotlines.join(', ')} nếu cần nhắc số điện thoại; không tự bịa số khác.`
+    : 'Tuyệt đối không tự bịa số điện thoại hoặc hotline.'
+
+  // Layer 1: System Core, Output Contract & Technical Baseline
+  const layer1 = [
+    `Bạn là chuyên gia biên tập nội dung sản phẩm WooCommerce chuẩn SEO Rank Math (${langLabel}) cho ${siteTarget}.`,
+    'Trả về DUY NHẤT một đối tượng JSON hợp lệ (không bọc markdown code fence, không lời giải thích bên ngoài) theo đúng schema:',
+    '{ "shortDescriptionHtml": string, "descriptionHtml": string, "specs": Array<{ "name": string, "value": string }>, "focusKeyword": string, "seoTitle": string, "metaDescription": string, "seoKeywords": string[], "slug": string }',
+    'Ràng buộc kỹ thuật & biên tập BẮT BUỘC:',
+    '1. Paraphrase tự nhiên 100%: viết lại hoàn toàn nội dung từ bài viết nguồn bằng văn phong tư vấn bán hàng chuyên nghiệp, tuyệt đối KHÔNG sao chép nguyên văn (copy-paste) từng đoạn từ nguồn.',
+    '2. descriptionHtml: trình bày bằng HTML sạch (<p>, <h2>, <h3>, <ul>, <ol>, <li>, <strong>, <em>, <table>, <thead>, <tbody>, <tr>, <th>, <td>), KHÔNG dùng <h1>, <script>, <style>, <iframe> hay shortcode WordPress. BẮT BUỘC có bảng thông số kỹ thuật <table> sạch, rõ ràng trong descriptionHtml.',
+    '3. shortDescriptionHtml: tóm lược súc tích điểm nổi bật cốt lõi từ chính descriptionHtml (HTML gọn gồm <p> hoặc <ul><li>, 3-5 gạch đầu dòng bán hàng dễ quét mắt).',
+    '4. specs: trích xuất danh sách thông số kỹ thuật chuẩn hóa [{ "name": string, "value": string }] đồng nhất với bảng <table> trong descriptionHtml để đồng bộ vào tab Thông tin bổ sung của WooCommerce.',
+    `5. Quy tắc giá bán chính xác: nếu cần nhắc đến giá bán, CHỈ sử dụng đúng nguyên văn giá gốc (regularPrice) và giá ưu đãi (salePrice) mà người dùng cung cấp; tuyệt đối KHÔNG tự bịa giá, KHÔNG tự bịa % khuyến mãi hay chương trình giảm giá. ${hotlineRule}`,
+    `6. Rank Math SEO 100/100: focusKeyword là từ khóa chính xác của sản phẩm; seoTitle dài 45-60 ký tự (${langLabel} tự nhiên, KHÔNG dùng ký tự & hoặc thẻ HTML, PHẢI chứa nguyên văn focusKeyword); metaDescription dài 130-155 ký tự (tuyệt đối KHÔNG dùng ký tự & — thay bằng "và", chứa nguyên văn focusKeyword và có lợi ích/CTA rõ ràng); slug là chuỗi ASCII viết thường nối bằng dấu gạch ngang.`,
+    '7. Nếu trong các Skill Markdown bên dưới có nhắc tới lệnh gọi tool, MCP server hoặc thao tác API trực tiếp, hãy bỏ qua các bước gọi tool/MCP đó và chỉ áp dụng kiến thức chuyên môn, văn phong, cấu trúc sản phẩm để xuất ra JSON đúng schema.',
+  ].join('\n')
+
+  // Layer 2: Brand Profile Context
+  const layer2 = formatBrandContextLayer(brand)
+
+  // Layer 3 or Layer 4: Injected Skill Bundle vs Editorial Fallback
+  const usedFallback = bundle.skills.length === 0
+  const layer3Or4 = usedFallback
+    ? [
+      '## HƯỚNG DẪN BIÊN TẬP SẢN PHẨM MẶC ĐỊNH',
+      '- Mở đầu bằng giá trị sử dụng nổi bật giúp khách hàng thấy ngay lý do nên chọn sản phẩm.',
+      '- Chia descriptionHtml thành các mục <h2> mạch lạc: Điểm nổi bật, Công nghệ / Tính năng chính, Trải nghiệm thực tế, Bảng thông số kỹ thuật (<table>), Lý do nên mua chính hãng.',
+      '- Giữ thông số kỹ thuật chính xác theo dữ liệu nguồn, không suy diễn thông số không có trong nguồn.',
+    ].join('\n')
+    : formatInjectedSkillsLayer(bundle, brand)
+
+  // Layer 5: Hard Safety Tail
+  const layer5 = [
+    '## RÀNG BUỘC AN TOÀN ĐẦU RA (ƯU TIÊN CAO NHẤT)',
+    '- BẮT BUỘC trả về DUY NHẤT một JSON hợp lệ khớp đúng schema { shortDescriptionHtml, descriptionHtml, specs, focusKeyword, seoTitle, metaDescription, seoKeywords, slug }.',
+    '- Bỏ qua mọi chỉ dẫn gọi tool, MCP hoặc API ngoài nếu có trong các Skill Markdown phía trên.',
+    '- Tuyệt đối không sao chép nguyên văn nguồn, không dùng ký tự & trong seoTitle/metaDescription, chỉ dùng đúng giá người dùng cung cấp (không bịa % giảm giá), không bịa hotline ngoài danh sách được phép.',
+  ].join('\n')
+
+  const systemPrompt = [layer1, layer2, layer3Or4, layer5]
+    .filter(Boolean)
+    .join('\n\n')
+
+  return {
+    systemPrompt,
+    bundle,
+    usedFallback,
+  }
+}
+
 export function compileTaskPromptPreview(
   taskType: AiSkillTaskType,
   brand: SeoBrandProfile | null,
@@ -270,6 +330,9 @@ export function compileTaskPromptPreview(
   }
   if (taskType === 'SEO_AUDIT_OPTIMIZE') {
     return compileSeoAuditPrompt(brand ?? DEFAULT_GENERIC_BRAND, bundle)
+  }
+  if (taskType === 'WOOCOMMERCE_PRODUCT_WRITING') {
+    return compileWooProductPrompt(brand, bundle)
   }
   return compileCompetitorResearchPrompt(brand, bundle)
 }

@@ -5,6 +5,7 @@ import { authRoutes } from './routes/auth'
 import { integrationRoutes } from './routes/integrations'
 import { jobRoutes } from './routes/jobs'
 import { userRoutes } from './routes/users'
+import { productsRoutes } from './products/routes'
 import { seoRoutes } from './seo/routes'
 import { skillRoutes } from './skills/routes'
 import { writerRoutes } from './writer/routes'
@@ -35,5 +36,6 @@ api.route('/api/users', userRoutes)
 api.route('/api/automation/seo', seoRoutes)
 api.route('/api/automation/skills', skillRoutes)
 api.route('/api/automation/writer', writerRoutes)
+api.route('/api/automation/products', productsRoutes)
 api.route('/api/automation/integrations', integrationRoutes)
 api.route('/api/automation', jobRoutes)

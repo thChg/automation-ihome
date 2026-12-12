@@ -4,6 +4,7 @@ export type AiSkillTaskType =
   | 'SEO_ARTICLE_WRITING'
   | 'SEO_AUDIT_OPTIMIZE'
   | 'COMPETITOR_RESEARCH'
+  | 'WOOCOMMERCE_PRODUCT_WRITING'
 
 export type SkillConflictStrategy = 'OVERWRITE' | 'RENAME' | 'SKIP'
 
@@ -64,6 +65,7 @@ export const AI_SKILL_TASK_TYPES: readonly AiSkillTaskType[] = [
   'SEO_ARTICLE_WRITING',
   'SEO_AUDIT_OPTIMIZE',
   'COMPETITOR_RESEARCH',
+  'WOOCOMMERCE_PRODUCT_WRITING',
 ] as const
 
 export const MAX_SKILL_FILE_BYTES = 102_400

@@ -47,6 +47,12 @@ export const SKILL_TASK_OPTIONS: ReadonlyArray<{
     description: 'Áp dụng cho luồng phân tích GSC và đề xuất tối ưu SEO bài viết.',
   },
   {
+    value: 'WOOCOMMERCE_PRODUCT_WRITING',
+    label: TASK_TYPE_LABELS.WOOCOMMERCE_PRODUCT_WRITING,
+    tabLabel: 'Viết sản phẩm WooCommerce',
+    description: 'Áp dụng cho luồng tạo nội dung mô tả, thông số kỹ thuật và SEO sản phẩm WooCommerce.',
+  },
+  {
     value: 'COMPETITOR_RESEARCH',
     label: TASK_TYPE_LABELS.COMPETITOR_RESEARCH,
     tabLabel: 'Nghiên cứu đối thủ',
@@ -322,6 +328,7 @@ export function useSkillsPage() {
       SEO_ARTICLE_WRITING: 0,
       SEO_AUDIT_OPTIMIZE: 0,
       COMPETITOR_RESEARCH: 0,
+      WOOCOMMERCE_PRODUCT_WRITING: 0,
     }
     for (const skill of skills) {
       if (!skill.isActive) continue
