@@ -1,3 +1,5 @@
+import { parseSkillOverride, type SkillOverride } from '../skills/types'
+
 export type SeoRunMode = 'SYNC_ONLY' | 'SYNC_AND_OPTIMIZE'
 export type SeoIssueType = 'LOW_CTR' | 'QUICK_WIN' | 'DECAY'
 export type SeoActionScope = 'META_ONLY' | 'META_AND_FAQ'
@@ -95,6 +97,7 @@ export interface SeoJobConfig {
   minConfidenceScore: number
   notifyZaloGroupIds: string[]
   rules: SeoRuleThresholds
+  skillOverride?: SkillOverride
 }
 
 export interface SeoAiProposal {
@@ -189,9 +192,11 @@ export function parseSeoJobConfig(raw: unknown): SeoJobConfig {
       ? Number(input.siteId.trim())
       : NaN
   const siteId = Number.isSafeInteger(rawSiteId) && rawSiteId > 0 ? rawSiteId : undefined
+  const skillOverride = parseSkillOverride(input.skillOverride)
 
   return {
     ...(siteId !== undefined ? { siteId } : {}),
+    ...(skillOverride ? { skillOverride } : {}),
     siteUrl: typeof input.siteUrl === 'string' ? input.siteUrl.trim() : DEFAULT_SEO_JOB_CONFIG.siteUrl,
     mode,
     dryRun: typeof input.dryRun === 'boolean' ? input.dryRun : DEFAULT_SEO_JOB_CONFIG.dryRun,

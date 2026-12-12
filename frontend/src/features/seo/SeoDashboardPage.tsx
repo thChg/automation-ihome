@@ -62,6 +62,8 @@ export function SeoDashboardPage() {
     setDraftMinConf,
     draftZaloIds,
     setDraftZaloIds,
+    draftSkillOverride,
+    setDraftSkillOverride,
     selectedTask,
     setSelectedTask,
     selectedHistoryItem,
@@ -121,68 +123,6 @@ export function SeoDashboardPage() {
         description="Phân tích Google Search Console, tối ưu Rank Math an toàn và đo hiệu quả sau 28 ngày"
         actions={
           <>
-            {sites.length > 0 && (
-              <Select
-                value={selectedSiteId !== null ? String(selectedSiteId) : undefined}
-                onValueChange={(value) => void selectSite(Number(value))}
-              >
-                <SelectTrigger className="w-[210px]" aria-label="Chọn website SEO">
-                  <SelectValue placeholder="Chọn website SEO" />
-                </SelectTrigger>
-                <SelectContent>
-                  {sites.map((site) => (
-                    <SelectItem key={site.id} value={String(site.id)}>
-                      {site.name}
-                      {site.isDefault ? ' (Mặc định)' : ''}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-
-            {selectedSite && (
-              <Button variant="outline" onClick={() => openEditSiteSheet(selectedSite)}>
-                <Globe className="h-4 w-4" />
-                Quản lý site
-              </Button>
-            )}
-
-            <Button variant="outline" onClick={openCreateSiteSheet}>
-              <Plus className="h-4 w-4" />
-              Thêm site
-            </Button>
-
-            {cfg && (
-              <div
-                className={cn(
-                  'inline-flex h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium',
-                  cfg.dryRun
-                    ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
-                    : 'border-primary/40 bg-primary/10 text-primary',
-                )}
-                title="Đồng bộ trực tiếp vào job SEO chính (áp dụng cả bấm tay và lịch Cron)"
-              >
-                <span>Dry-Run: {cfg.dryRun ? 'BẬT' : 'TẮT'}</span>
-                <Switch
-                  checked={cfg.dryRun}
-                  disabled={busyAction === 'dry-run'}
-                  aria-label="Bật/tắt chế độ Dry-Run"
-                  onCheckedChange={(checked) => void toggleDryRun(checked)}
-                />
-              </div>
-            )}
-
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="Cài đặt Job SEO"
-              title="Cài đặt nhanh Job SEO"
-              disabled={!selectedSiteId}
-              onClick={openSettingsDrawer}
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-            </Button>
-
             <Button
               variant="outline"
               loading={busyAction === 'SYNC_ONLY'}
@@ -204,6 +144,74 @@ export function SeoDashboardPage() {
           </>
         }
       />
+
+      {/* Site Selector & Run Mode Toolbar */}
+      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          {sites.length > 0 && (
+            <Select
+              value={selectedSiteId !== null ? String(selectedSiteId) : undefined}
+              onValueChange={(value) => void selectSite(Number(value))}
+            >
+              <SelectTrigger className="w-full sm:w-[230px]" aria-label="Chọn website SEO">
+                <SelectValue placeholder="Chọn website SEO" />
+              </SelectTrigger>
+              <SelectContent>
+                {sites.map((site) => (
+                  <SelectItem key={site.id} value={String(site.id)}>
+                    {site.name}
+                    {site.isDefault ? ' (Mặc định)' : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+
+          {selectedSite && (
+            <Button size="sm" variant="outline" onClick={() => openEditSiteSheet(selectedSite)}>
+              <Globe className="h-3.5 w-3.5" />
+              Quản lý site
+            </Button>
+          )}
+
+          <Button size="sm" variant="outline" onClick={openCreateSiteSheet}>
+            <Plus className="h-3.5 w-3.5" />
+            Thêm site
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {cfg && (
+            <div
+              className={cn(
+                'inline-flex h-8 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium',
+                cfg.dryRun
+                  ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                  : 'border-primary/40 bg-primary/10 text-primary',
+              )}
+              title="Đồng bộ trực tiếp vào job SEO chính (áp dụng cả bấm tay và lịch Cron)"
+            >
+              <span>Dry-Run: {cfg.dryRun ? 'BẬT' : 'TẮT'}</span>
+              <Switch
+                checked={cfg.dryRun}
+                disabled={busyAction === 'dry-run'}
+                aria-label="Bật/tắt chế độ Dry-Run"
+                onCheckedChange={(checked) => void toggleDryRun(checked)}
+              />
+            </div>
+          )}
+
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!selectedSiteId}
+            onClick={openSettingsDrawer}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Cài đặt Job
+          </Button>
+        </div>
+      </div>
 
       {!loading && sites.length === 0 ? (
         <EmptyState
@@ -343,6 +351,7 @@ export function SeoDashboardPage() {
       <SeoQuickSettingsSheet
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
+        siteId={selectedSiteId}
         configRes={configRes}
         zaloGroups={zaloGroups}
         draftAutoApply={draftAutoApply}
@@ -353,6 +362,8 @@ export function SeoDashboardPage() {
         setDraftMinConf={setDraftMinConf}
         draftZaloIds={draftZaloIds}
         setDraftZaloIds={setDraftZaloIds}
+        draftSkillOverride={draftSkillOverride}
+        setDraftSkillOverride={setDraftSkillOverride}
         saving={busyAction === 'save-settings'}
         onSubmit={(e) => void saveQuickSettings(e)}
       />

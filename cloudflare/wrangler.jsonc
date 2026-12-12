@@ -49,6 +49,11 @@
       "name": "seo-optimization-run-workflow",
       "binding": "SEO_OPT_WORKFLOW",
       "class_name": "SeoOptimizationRunWorkflow"
+    },
+    {
+      "name": "seo-draft-workflow",
+      "binding": "SEO_DRAFT_WORKFLOW",
+      "class_name": "SeoDraftWorkflow"
     }
   ],
   "triggers": {

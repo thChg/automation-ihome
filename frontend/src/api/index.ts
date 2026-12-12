@@ -7,7 +7,59 @@ export type { SessionUser, LoginPayload, LoginResponse, RegisterPayload, Registe
 export type { HealthResponse } from './health.api'
 export type { ManagedUser } from './users.api'
 export { automationApi } from './automation.api'
-export type { AutomationJob, Execution, DashboardSummary, CreateAutomationJob, Integration, JobType, JobStatus, ScheduleType } from './automation.api'
+export type {
+  AutomationJob,
+  AutomationJobConfig,
+  Execution,
+  DashboardSummary,
+  CreateAutomationJob,
+  Integration,
+  JobType,
+  JobStatus,
+  ScheduleType,
+} from './automation.api'
+export { skillsApi } from './skills.api'
+export type {
+  AiSkillRecord,
+  AiSkillScope,
+  AiSkillTaskBinding,
+  AiSkillTaskType,
+  AppliedSkillSnapshot,
+  BulkImportSkillFile,
+  BulkImportSkillsPayload,
+  BulkImportSkillsResponse,
+  BulkImportSkillsSkippedItem,
+  CreateSkillPayload,
+  DeleteSkillResponse,
+  ListSkillsParams,
+  PreviewSkillsPayload,
+  PreviewSkillsResponse,
+  SkillConflictStrategy,
+  SkillOverride,
+  UpdateSkillPayload,
+  UpdateTaskOrderItem,
+  UpdateTaskOrderPayload,
+  UpdateTaskOrderResponse,
+} from './skills.api'
+export { writerApi } from './writer.api'
+export type {
+  AiTokenUsage,
+  CreateDraftsPayload,
+  CreateDraftsResponse,
+  DeleteDraftResponse,
+  GeneratedArticle,
+  GeneratedArticleFaqItem,
+  GeneratedArticleSection,
+  InternalLinkItem,
+  ListDraftsParams,
+  PublishDraftPayload,
+  RegenerateDraftPayload,
+  SeoDraftDetail,
+  SeoDraftListItem,
+  SeoDraftStatus,
+  UpdateDraftPayload,
+  WriterPublicationMode,
+} from './writer.api'
 export { seoApi } from './seo.api'
 export type {
   CreateSeoSitePayload,

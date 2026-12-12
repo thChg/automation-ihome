@@ -3,6 +3,7 @@ import { consumeZaloQueue } from './queue'
 import { runScheduler } from './scheduler'
 import { SeoArticleWorkflow } from './execution'
 import { SeoOptimizationRunWorkflow } from './seo/workflow'
+import { SeoDraftWorkflow } from './writer/workflow'
 import type { CloudflareEnv } from './types'
 
 const worker = {
@@ -23,5 +24,5 @@ const worker = {
   },
 }
 
-export { SeoArticleWorkflow, SeoOptimizationRunWorkflow }
+export { SeoArticleWorkflow, SeoOptimizationRunWorkflow, SeoDraftWorkflow }
 export default worker

@@ -9,6 +9,8 @@ import { ProfilePage } from './features/profile'
 import { AppLayout } from './components/AppLayout'
 import { AutomationIntegrationsPage, AutomationPage } from './features/automation'
 import { SeoDashboardPage } from './features/seo'
+import { SkillsPage } from './features/skills'
+import { WriterPage } from './features/writer'
 
 function AppToaster() {
   const { theme } = useTheme()
@@ -58,7 +60,9 @@ function App() {
         <Route element={<ProtectedRoute />}>
           <Route element={<AppLayout />}>
             <Route path="/" element={<AutomationPage />} />
+            <Route path="/writer" element={<WriterPage />} />
             <Route path="/seo" element={<SeoDashboardPage />} />
+            <Route path="/skills" element={<SkillsPage />} />
             <Route path="/automation/jobs" element={<Navigate to="/" replace />} />
             <Route path="/configuration" element={<AutomationIntegrationsPage />} />
             <Route path="/automation/integrations" element={<Navigate to="/configuration" replace />} />

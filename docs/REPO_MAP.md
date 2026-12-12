@@ -7,7 +7,7 @@
 
 - **Worker:** `ihome-automation` (entry: `cloudflare/src/index.ts`, assets: `../frontend/dist`)
 - **D1 Databases:** `DB` (ihome-automation)
-- **Workflows:** `SEO_WORKFLOW` (SeoArticleWorkflow), `SEO_OPT_WORKFLOW` (SeoOptimizationRunWorkflow)
+- **Workflows:** `SEO_WORKFLOW` (SeoArticleWorkflow), `SEO_OPT_WORKFLOW` (SeoOptimizationRunWorkflow), `SEO_DRAFT_WORKFLOW` (SeoDraftWorkflow)
 - **Queues:** `ZALO_QUEUE` (ihome-zalo)
 - **Cron Triggers:** `* * * * *`
 
@@ -44,6 +44,21 @@
 | GET | `/api/automation/seo/history` | `cloudflare/src/seo/routes.ts` |
 | POST | `/api/automation/seo/history/:id/rollback` | `cloudflare/src/seo/routes.ts` |
 | GET | `/api/automation/seo/tracked-articles` | `cloudflare/src/seo/routes.ts` |
+| GET | `/api/automation/skills` | `cloudflare/src/skills/routes.ts` |
+| POST | `/api/automation/skills` | `cloudflare/src/skills/routes.ts` |
+| POST | `/api/automation/skills/import` | `cloudflare/src/skills/routes.ts` |
+| PUT | `/api/automation/skills/task-order` | `cloudflare/src/skills/routes.ts` |
+| POST | `/api/automation/skills/preview` | `cloudflare/src/skills/routes.ts` |
+| GET | `/api/automation/skills/:id` | `cloudflare/src/skills/routes.ts` |
+| PATCH | `/api/automation/skills/:id` | `cloudflare/src/skills/routes.ts` |
+| DELETE | `/api/automation/skills/:id` | `cloudflare/src/skills/routes.ts` |
+| GET | `/api/automation/writer/drafts` | `cloudflare/src/writer/routes.ts` |
+| GET | `/api/automation/writer/drafts/:id` | `cloudflare/src/writer/routes.ts` |
+| POST | `/api/automation/writer/drafts` | `cloudflare/src/writer/routes.ts` |
+| PATCH | `/api/automation/writer/drafts/:id` | `cloudflare/src/writer/routes.ts` |
+| POST | `/api/automation/writer/drafts/:id/regenerate` | `cloudflare/src/writer/routes.ts` |
+| POST | `/api/automation/writer/drafts/:id/publish` | `cloudflare/src/writer/routes.ts` |
+| DELETE | `/api/automation/writer/drafts/:id` | `cloudflare/src/writer/routes.ts` |
 | GET | `/api/automation/integrations` | `cloudflare/src/routes/integrations.ts` |
 | POST | `/api/automation/integrations/:type/wordpress` | `cloudflare/src/routes/integrations.ts` |
 | POST | `/api/automation/integrations/:type/ai` | `cloudflare/src/routes/integrations.ts` |
@@ -94,6 +109,9 @@
 | `seo_task_logs` | `cloudflare/migrations/0002_seo_optimization.sql` |
 | `seo_sites` | `cloudflare/migrations/0003_multi_site.sql` |
 | `seo_tracked_articles` | `cloudflare/migrations/0003_multi_site.sql` |
+| `ai_skills` | `cloudflare/migrations/0004_ai_skills_and_drafts.sql` |
+| `ai_skill_task_bindings` | `cloudflare/migrations/0004_ai_skills_and_drafts.sql` |
+| `seo_article_drafts` | `cloudflare/migrations/0004_ai_skills_and_drafts.sql` |
 
 ## 4. Frontend Routes (`frontend/src/App.tsx`)
 
@@ -102,7 +120,9 @@
 | `/login` | `<PublicOnlyRoute><LoginScreen /></PublicOnlyRoute>` |
 | `/register` | `<PublicOnlyRoute><RegisterScreen /></PublicOnlyRoute>` |
 | `/` | `<AutomationPage />` |
+| `/writer` | `<WriterPage />` |
 | `/seo` | `<SeoDashboardPage />` |
+| `/skills` | `<SkillsPage />` |
 | `/automation/jobs` | `<Navigate to="/" replace />` |
 | `/configuration` | `<AutomationIntegrationsPage />` |
 | `/automation/integrations` | `<Navigate to="/configuration" replace />` |
@@ -114,14 +134,18 @@
 
 - `cloudflare/src/`: `ai-client.ts`, `api.ts`, `auth.ts`, `db.ts`, `execution.ts`, `http.ts`, `index.ts`, `integrations.ts`, `queue.ts`, `schedule.ts`, `scheduler.ts`, `types.ts`, `zalo.ts`
 - `cloudflare/src/routes/`: `auth.ts`, `integrations.ts`, `jobs.ts`, `users.ts`
-- `cloudflare/src/seo/`: `ai.ts`, `apply.ts`, `gsc.ts`, `guardrails.ts`, `impact.ts`, `progress.ts`, `routes.ts`, `run-lock.ts`, `sites.ts`, `tracked-articles.ts`, `types.ts`, `workflow.ts`, `wp-adapter.ts`
+- `cloudflare/src/seo/`: `ai.ts`, `apply.ts`, `gsc.ts`, `guardrails.ts`, `impact.ts`, `progress.ts`, `routes.ts`, `run-lock.ts`, `sites.ts`, `tracked-articles.ts`, `types.ts`, `workflow.ts`, `wp-adapter.ts`, `wp-publisher.ts`
+- `cloudflare/src/skills/`: `compiler.ts`, `parser.ts`, `resolver.ts`, `routes.ts`, `service.ts`, `types.ts`
+- `cloudflare/src/writer/`: `routes.ts`, `service.ts`, `workflow.ts`
 
 ## 6. Frontend API & Feature Modules (`frontend/src/`)
 
-- `frontend/src/api/`: `auth.api.ts`, `automation.api.ts`, `client.ts`, `endpoints.ts`, `health.api.ts`, `index.ts`, `seo.api.ts`, `users.api.ts`
+- `frontend/src/api/`: `auth.api.ts`, `automation.api.ts`, `client.ts`, `endpoints.ts`, `health.api.ts`, `index.ts`, `seo.api.ts`, `skills.api.ts`, `users.api.ts`, `writer.api.ts`
 - `frontend/src/features/auth/`: `LoginScreen.tsx`, `RegisterScreen.tsx`, `index.ts`
 - `frontend/src/features/automation/`: `AutomationIntegrationsPage.tsx`, `AutomationJobsPage.tsx`, `AutomationPage.tsx`, `JobDraftForm.tsx`, `index.ts`, `jobDraft.ts`
 - `frontend/src/features/automation/integrations/`: `AiIntegrationSheet.tsx`, `GoogleIntegrationSheet.tsx`, `WordPressIntegrationSheet.tsx`, `ZaloIntegrationSheet.tsx`
 - `frontend/src/features/profile/`: `ProfilePage.tsx`, `index.ts`
 - `frontend/src/features/seo/`: `SeoDashboardPage.tsx`, `SeoDiffModal.tsx`, `SeoHistoryDiffModal.tsx`, `SeoHistoryTable.tsx`, `SeoKpiCards.tsx`, `SeoMetaReadonlyField.tsx`, `SeoQuickSettingsSheet.tsx`, `SeoRunMonitor.tsx`, `SeoSiteManagerSheet.tsx`, `SeoTaskLogsSheet.tsx`, `SeoTasksTable.tsx`, `SeoTrackedArticlesTable.tsx`, `SeoTrendChart.tsx`, `index.ts`, `seo-validation.ts`, `useSeoDashboard.ts`
+- `frontend/src/features/skills/`: `SkillBulkImportDialog.tsx`, `SkillEditorSheet.tsx`, `SkillOverrideSelector.tsx`, `SkillPromptPreviewSheet.tsx`, `SkillsPage.tsx`, `TaskSkillBundleTab.tsx`, `index.ts`, `skill-helpers.ts`, `useSkillsPage.ts`
 - `frontend/src/features/users/`: `UsersPage.tsx`, `index.ts`
+- `frontend/src/features/writer/`: `WriterCreateCard.tsx`, `WriterDraftList.tsx`, `WriterPage.tsx`, `WriterPreviewPane.tsx`, `WriterRegenerateDialog.tsx`, `index.ts`, `useWriterPage.ts`, `writer-helpers.ts`

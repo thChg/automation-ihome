@@ -13,6 +13,7 @@ import {
   Textarea,
 } from '../../components/ui'
 import { resolveDefaultJobSiteId, type JobDraft } from './jobDraft'
+import { SkillOverrideSelector } from '../skills'
 
 export type { JobDraft } from './jobDraft'
 
@@ -122,6 +123,8 @@ export function JobDraftForm({
       : [...selected, groupId]
     setDraft((current) => ({ ...current, recipientGroupIds: next.join(', ') }))
   }
+
+  const selectedSiteId = /^\d+$/.test(draft.siteId.trim()) ? Number(draft.siteId.trim()) : null
 
   return (
     <form id={formId} className="space-y-5" onSubmit={onSubmit}>
@@ -235,7 +238,16 @@ export function JobDraftForm({
               <Select
                 disabled={readOnly || loadingSites}
                 value={draft.siteId || undefined}
-                onValueChange={(value) => setDraft((current) => ({ ...current, siteId: value }))}
+                onValueChange={(value) =>
+                  setDraft((current) => ({
+                    ...current,
+                    siteId: value,
+                    skillOverride:
+                      current.siteId && current.siteId !== value
+                        ? { mode: 'DEFAULT' }
+                        : current.skillOverride,
+                  }))
+                }
               >
                 <SelectTrigger aria-label="Website đích">
                   <SelectValue
@@ -345,6 +357,18 @@ export function JobDraftForm({
                 />
               </div>
             </div>
+          </div>
+
+          <div className="space-y-2 border-t border-border pt-3">
+            <Label>Bộ Skill AI viết bài SEO</Label>
+            <SkillOverrideSelector
+              taskType="SEO_ARTICLE_WRITING"
+              siteId={selectedSiteId}
+              value={draft.skillOverride}
+              onChange={(skillOverride) => setDraft((current) => ({ ...current, skillOverride }))}
+              disabled={readOnly}
+              compact
+            />
           </div>
         </section>
       ) : (

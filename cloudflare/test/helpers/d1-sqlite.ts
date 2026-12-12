@@ -14,7 +14,12 @@ function normalizeBind(value: unknown): BindValue {
 export function createTestD1(): { db: D1Database; sqlite: DatabaseSync } {
   const sqlite = new DatabaseSync(':memory:')
   const migrationsDir = path.resolve(import.meta.dirname, '../../migrations')
-  for (const file of ['0001_initial.sql', '0002_seo_optimization.sql', '0003_multi_site.sql']) {
+  for (const file of [
+    '0001_initial.sql',
+    '0002_seo_optimization.sql',
+    '0003_multi_site.sql',
+    '0004_ai_skills_and_drafts.sql',
+  ]) {
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8')
     sqlite.exec(sql)
   }
