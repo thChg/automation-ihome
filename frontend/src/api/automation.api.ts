@@ -1,8 +1,13 @@
 import { apiClient } from './client'
+import type { SkillOverride } from './skills.api'
 
 export type JobType = 'SEO_ARTICLE_GENERATION' | 'ZALO_MESSAGING' | 'SEO_GSC_OPTIMIZATION'
 export type JobStatus = 'ACTIVE' | 'DISABLED'
 export type ScheduleType = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'CRON'
+
+export type AutomationJobConfig = Record<string, unknown> & {
+  skillOverride?: SkillOverride
+}
 
 export type AutomationJob = {
   id: number
@@ -15,7 +20,7 @@ export type AutomationJob = {
   cronExpression: string | null
   timezone: string
   scheduleConfig: Record<string, unknown>
-  jobConfig: Record<string, unknown>
+  jobConfig: AutomationJobConfig
   retryLimit: number
   timeoutSeconds: number
   nextExecutionAt: string
@@ -62,7 +67,7 @@ export type CreateAutomationJob = {
   cronExpression?: string
   timezone?: string
   scheduleConfig?: Record<string, unknown>
-  jobConfig?: Record<string, unknown>
+  jobConfig?: AutomationJobConfig
   retryLimit?: number
   timeoutSeconds?: number
 }

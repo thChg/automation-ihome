@@ -6,6 +6,7 @@ export interface CloudflareEnv {
   ZALO_QUEUE: QueueBinding
   SEO_WORKFLOW: WorkflowBinding<{ executionId: number }>
   SEO_OPT_WORKFLOW: WorkflowBinding<SeoWorkflowParams>
+  SEO_DRAFT_WORKFLOW: WorkflowBinding<{ draftIds: number[] }>
   JWT_SECRET: string
   INTEGRATION_ENCRYPTION_KEY: string
   GOOGLE_CLIENT_ID?: string

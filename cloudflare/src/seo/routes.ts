@@ -6,10 +6,17 @@ import { readJson, requiredString } from '../http'
 import { integrationConfig } from '../integrations'
 import { dispatchExecution } from '../queue'
 import { calculateNextExecution } from '../schedule'
+import { parseSkillOverride } from '../skills/types'
 import type { CloudflareEnv, JsonRecord } from '../types'
 import { applyTaskToWordPress, GuardrailViolationError, rollbackHistoryRecord } from './apply'
 import { addIsoDays, computeGscPeriods } from './gsc'
-import { enrichLiveRunProgress, extractRunProgress, markActiveRunStepCancelled, summarizeRunTaskRows } from './progress'
+import {
+  enrichLiveRunProgress,
+  extractRunProgress,
+  markActiveRunStepCancelled,
+  parseOutputSummaryObject,
+  summarizeRunTaskRows,
+} from './progress'
 import { expireStaleSeoRuns, findActiveSeoRun, STALE_RUN_TIMEOUT_MS } from './run-lock'
 import {
   createSeoSite,
@@ -331,6 +338,11 @@ function formatRunWithProgress(
     progress = enrichLiveRunProgress(progress, String(serialized.status), liveTasks)
   }
 
+  const parsedOutputSummary = parseOutputSummaryObject(rawOutputSummary)
+  const appliedSkills = Array.isArray(parsedOutputSummary.appliedSkills)
+    ? parsedOutputSummary.appliedSkills
+    : []
+
   return {
     ...serialized,
     errorDetails,
@@ -338,6 +350,7 @@ function formatRunWithProgress(
     currentStepLabel: progress.currentStepLabel,
     steps: progress.steps,
     gscPeriod: progress.gscPeriod ?? null,
+    appliedSkills,
   }
 }
 
@@ -577,10 +590,17 @@ seoRoutes.patch('/config', async (context) => {
   const job = await ensureSeoJobForSite(context.env, site.id, userId)
 
   const currentConfig = parseSeoJobConfig(JSON.parse(job.job_config))
+  const hasSkillOverrideField = Object.prototype.hasOwnProperty.call(body, 'skillOverride')
+  const nextSkillOverride = !hasSkillOverrideField
+    ? currentConfig.skillOverride
+    : body.skillOverride === null
+      ? undefined
+      : (parseSkillOverride(body.skillOverride) ?? currentConfig.skillOverride)
   const mergedConfig = parseSeoJobConfig({
     ...currentConfig,
     ...body,
     siteId: site.id,
+    skillOverride: nextSkillOverride,
     rules: body.rules && typeof body.rules === 'object' && !Array.isArray(body.rules)
       ? {
         ...currentConfig.rules,

@@ -6,6 +6,8 @@ import { integrationRoutes } from './routes/integrations'
 import { jobRoutes } from './routes/jobs'
 import { userRoutes } from './routes/users'
 import { seoRoutes } from './seo/routes'
+import { skillRoutes } from './skills/routes'
+import { writerRoutes } from './writer/routes'
 
 export const api = new Hono<AppEnv>()
 
@@ -31,5 +33,7 @@ api.use('/api/automation/*', requireUser)
 
 api.route('/api/users', userRoutes)
 api.route('/api/automation/seo', seoRoutes)
+api.route('/api/automation/skills', skillRoutes)
+api.route('/api/automation/writer', writerRoutes)
 api.route('/api/automation/integrations', integrationRoutes)
 api.route('/api/automation', jobRoutes)

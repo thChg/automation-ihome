@@ -1,7 +1,11 @@
+import { HTTPException } from 'hono/http-exception'
 import { requestAiChatJson } from '../ai-client'
+import { compileSeoAuditPrompt } from '../skills/compiler'
+import { assertWithinHardSkillLimit, resolveSkillBundle } from '../skills/resolver'
+import type { CompiledPromptResult, ResolvedSkillBundle, SkillOverride } from '../skills/types'
 import type { CloudflareEnv } from '../types'
 import type { SeoBrandProfile } from './sites'
-import type { SeoActionScope, SeoAiProposal, SeoIssueType, SeoPostType, SeoWpSnapshot } from './types'
+import type { SeoActionScope, SeoAiProposal, SeoIssueType, SeoWpSnapshot } from './types'
 
 export interface AnalyzeUrlInput {
   snapshot: SeoWpSnapshot
@@ -21,6 +25,10 @@ export interface AnalyzeUrlInput {
     position: number
   }>
   brandProfile?: SeoBrandProfile
+  siteId?: number | null
+  skillOverride?: SkillOverride
+  compiledPrompt?: CompiledPromptResult
+  skillBundle?: ResolvedSkillBundle
 }
 
 export interface AnalyzeUrlOutput {
@@ -66,68 +74,49 @@ const DEFAULT_GENERIC_BRAND_PROFILE: SeoBrandProfile = {
   mcpNamespace: '',
 }
 
-function formatLanguageLabel(language: string): string {
-  const normalized = language.trim().toLowerCase()
-  if (!normalized || normalized === 'vi' || normalized === 'vi-vn') return 'tiếng Việt'
-  if (normalized === 'en' || normalized === 'en-us' || normalized === 'en-gb') return 'tiếng Anh'
-  return `ngôn ngữ ${language.trim()}`
+const EMPTY_AUDIT_SKILL_BUNDLE: ResolvedSkillBundle = {
+  taskType: 'SEO_AUDIT_OPTIMIZE',
+  siteId: null,
+  skills: [],
+  totalChars: 0,
+  estimatedTokens: 0,
+  exceedsSoftWarning: false,
+  exceedsHardLimit: false,
+  warnings: [],
 }
 
-export function buildSeoSystemPrompt(brand: SeoBrandProfile): string {
-  const langLabel = formatLanguageLabel(brand.language || 'vi')
-  const brandName = brand.brandName.trim()
-  const domain = brand.domain.trim()
-  const businessDescription = brand.businessDescription.trim()
-  const hotlines = brand.allowedHotlines.map((item) => item.trim()).filter(Boolean)
-  const postTypes: SeoPostType[] = brand.enabledPostTypes.length > 0 ? brand.enabledPostTypes : ['post', 'product']
-  const customNotes = brand.customPromptNotes?.trim() || ''
-
-  const siteTarget = domain && brandName
-    ? `website ${domain} (${brandName})`
-    : domain
-      ? `website ${domain}`
-      : brandName
-        ? `thương hiệu ${brandName}`
-        : 'website mục tiêu'
-
-  const contextParts: string[] = []
-  if (businessDescription) contextParts.push(businessDescription)
-  if (hotlines.length > 0) {
-    contextParts.push(`hotline được phép duy nhất: ${hotlines.join(', ')}`)
-  }
-  const contextSuffix = contextParts.length > 0 ? ` — ${contextParts.join(', ')}` : ''
-
-  const ctaTarget = brandName || domain || 'thương hiệu'
-  const hotlineConstraint = hotlines.length > 0
-    ? `, chỉ dùng hotline ${hotlines.join(', ')} nếu nhắc số điện thoại`
-    : ', không tự bịa số điện thoại hoặc hotline'
-
-  const faqPostTypes = postTypes.filter((pt) => pt !== 'product')
-  const faqRule = faqPostTypes.length > 0
-    ? `4. Với post_type thuộc ${faqPostTypes.map((pt) => `"${pt}"`).join(' hoặc ')} (khi không có Flatsome shortcodes): nếu gợi ý FAQ (action_scope = "META_AND_FAQ"), chỉ dùng thẻ <h2>Câu hỏi thường gặp</h2>, <h3>, <p>, <ul>, <li>, <strong> (3-4 câu hỏi ngắn sát query GSC).`
-    : '4. Chỉ tối ưu metadata (action_scope = "META_ONLY" và suggested_faq_html = null).'
-
-  const lines = [
-    `Bạn là chuyên gia SEO Rank Math (${langLabel}) cho ${siteTarget}${contextSuffix}.`,
-    'Trả về DUY NHẤT một JSON hợp lệ theo schema:',
-    '{ "reason": string, "action_scope": "META_ONLY" | "META_AND_FAQ", "new_rank_math_title": string, "new_rank_math_description": string, "suggested_faq_html": string | null, "content_recommendations": string[], "confidence_score": number (0-100) }',
-    'Quy tắc BẮT BUỘC (Rank Math 100/100):',
-    `1. new_rank_math_title: 45-60 ký tự, ${langLabel} tự nhiên, KHÔNG dùng ký tự & hoặc thẻ HTML; nếu đã có primary focus keyword thì PHẢI chứa nguyên văn cụm từ đó.`,
-    `2. new_rank_math_description: 130-155 ký tự, tuyệt đối KHÔNG dùng ký tự & (dùng "và"), có lợi ích/CTA rõ ràng cho ${ctaTarget}, không tự bịa % khuyến mãi${hotlineConstraint}.`,
-    '3. Với post_type = "product" hoặc bài có Flatsome shortcodes: BẮT BUỘC action_scope = "META_ONLY" và suggested_faq_html = null.',
-    faqRule,
-    '5. content_recommendations: tối đa 4 gạch đầu dòng ngắn gọn để biên tập viên tự cập nhật thủ công trong wp-admin.',
-  ]
-
-  if (customNotes) {
-    lines.push(`Ghi chú riêng của thương hiệu: ${customNotes}`)
-  }
-
-  return lines.join('\n')
+export function buildSeoSystemPrompt(
+  brand: SeoBrandProfile,
+  bundle?: ResolvedSkillBundle,
+): string {
+  return compileSeoAuditPrompt(brand, bundle ?? EMPTY_AUDIT_SKILL_BUNDLE).systemPrompt
 }
 
 export async function analyzeUrlWithAi(env: CloudflareEnv, input: AnalyzeUrlInput): Promise<AnalyzeUrlOutput> {
-  const systemPrompt = buildSeoSystemPrompt(input.brandProfile ?? DEFAULT_GENERIC_BRAND_PROFILE)
+  const brand = input.brandProfile ?? DEFAULT_GENERIC_BRAND_PROFILE
+  let systemPrompt: string
+  if (input.compiledPrompt) {
+    systemPrompt = input.compiledPrompt.systemPrompt
+  } else if (input.skillBundle) {
+    systemPrompt = buildSeoSystemPrompt(brand, input.skillBundle)
+  } else {
+    let resolvedBundle: ResolvedSkillBundle | undefined
+    if (env.DB) {
+      try {
+        const bundle = await resolveSkillBundle(env.DB, {
+          taskType: 'SEO_AUDIT_OPTIMIZE',
+          siteId: input.siteId ?? null,
+          override: input.skillOverride,
+        })
+        assertWithinHardSkillLimit(bundle)
+        resolvedBundle = bundle
+      } catch (error) {
+        if (error instanceof HTTPException) throw error
+        resolvedBundle = undefined
+      }
+    }
+    systemPrompt = buildSeoSystemPrompt(brand, resolvedBundle)
+  }
   const primaryFocusKeyword = (input.snapshot.rankMath.focusKeyword || '').split(',')[0]?.trim() || null
   const userPayload = {
     url: input.snapshot.link,

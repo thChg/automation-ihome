@@ -1,5 +1,5 @@
 import type { FormEvent } from 'react'
-import type { SeoConfigResponse } from '../../api'
+import type { SeoConfigResponse, SkillOverride } from '../../api'
 import {
   Button,
   Input,
@@ -14,10 +14,12 @@ import {
   Switch,
 } from '../../components/ui'
 import { formatDateVi } from '../../lib/utils'
+import { SkillOverrideSelector } from '../skills'
 
 interface SeoQuickSettingsSheetProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  siteId: number | null
   configRes: SeoConfigResponse | null
   zaloGroups: Array<{ groupId: string; name: string }>
   draftAutoApply: boolean
@@ -28,6 +30,8 @@ interface SeoQuickSettingsSheetProps {
   setDraftMinConf: (val: string) => void
   draftZaloIds: string[]
   setDraftZaloIds: (updater: (prev: string[]) => string[]) => void
+  draftSkillOverride: SkillOverride
+  setDraftSkillOverride: (val: SkillOverride) => void
   saving: boolean
   onSubmit: (event: FormEvent) => void
 }
@@ -35,6 +39,7 @@ interface SeoQuickSettingsSheetProps {
 export function SeoQuickSettingsSheet({
   open,
   onOpenChange,
+  siteId,
   configRes,
   zaloGroups,
   draftAutoApply,
@@ -45,6 +50,8 @@ export function SeoQuickSettingsSheet({
   setDraftMinConf,
   draftZaloIds,
   setDraftZaloIds,
+  draftSkillOverride,
+  setDraftSkillOverride,
   saving,
   onSubmit,
 }: SeoQuickSettingsSheetProps) {
@@ -96,6 +103,18 @@ export function SeoQuickSettingsSheet({
                   onChange={(e) => setDraftMinConf(e.target.value)}
                 />
               </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Bộ Skill AI cho luồng tối ưu GSC</Label>
+              <SkillOverrideSelector
+                taskType="SEO_AUDIT_OPTIMIZE"
+                siteId={siteId ?? configRes?.siteId ?? null}
+                value={draftSkillOverride}
+                onChange={setDraftSkillOverride}
+                disabled={saving}
+                compact
+              />
             </div>
 
             <div className="space-y-2.5">

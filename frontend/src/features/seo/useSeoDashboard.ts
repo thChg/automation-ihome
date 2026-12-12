@@ -12,6 +12,7 @@ import {
   type SeoTaskLog,
   type SeoTrackedArticle,
   type SeoUrlTask,
+  type SkillOverride,
 } from '../../api'
 import { extractApiError } from '../../lib/utils'
 import { parseSeoQuickSettings, pickInitialSiteId } from './seo-validation'
@@ -109,6 +110,7 @@ export function useSeoDashboard() {
   const [draftMaxUrls, setDraftMaxUrls] = useState('15')
   const [draftMinConf, setDraftMinConf] = useState('80')
   const [draftZaloIds, setDraftZaloIds] = useState<string[]>([])
+  const [draftSkillOverride, setDraftSkillOverride] = useState<SkillOverride>({ mode: 'DEFAULT' })
 
   const [selectedTask, setSelectedTask] = useState<SeoUrlTask | null>(null)
   const [selectedHistoryItem, setSelectedHistoryItem] = useState<SeoHistoryItem | null>(null)
@@ -372,6 +374,16 @@ export function useSeoDashboard() {
       setDraftMaxUrls(String(configRes.config.maxUrlsPerRun))
       setDraftMinConf(String(configRes.config.minConfidenceScore))
       setDraftZaloIds(configRes.config.notifyZaloGroupIds)
+      setDraftSkillOverride(
+        configRes.config.skillOverride?.mode === 'CUSTOM'
+          ? {
+            mode: 'CUSTOM',
+            skillIds: [...(configRes.config.skillOverride.skillIds ?? [])],
+          }
+          : { mode: 'DEFAULT' },
+      )
+    } else {
+      setDraftSkillOverride({ mode: 'DEFAULT' })
     }
     setSettingsOpen(true)
   }, [configRes])
@@ -470,6 +482,10 @@ export function useSeoDashboard() {
           maxUrlsPerRun: parsed.maxUrlsPerRun,
           minConfidenceScore: parsed.minConfidenceScore,
           notifyZaloGroupIds: draftZaloIds,
+          skillOverride:
+            draftSkillOverride.mode === 'CUSTOM'
+              ? { mode: 'CUSTOM', skillIds: [...(draftSkillOverride.skillIds ?? [])] }
+              : { mode: 'DEFAULT' },
         },
         activeSiteId,
       )
@@ -657,6 +673,8 @@ export function useSeoDashboard() {
     setDraftMinConf,
     draftZaloIds,
     setDraftZaloIds,
+    draftSkillOverride,
+    setDraftSkillOverride,
     selectedTask,
     setSelectedTask,
     selectedHistoryItem,

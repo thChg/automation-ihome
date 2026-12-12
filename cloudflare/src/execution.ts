@@ -2,9 +2,26 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloud
 import { HTTPException } from 'hono/http-exception'
 import { requestAiChatJson } from './ai-client'
 import { integrationCredentials, googleAccessToken } from './integrations'
-import { getSeoSiteById, getSiteWordPressCredentials, resolveSeoSite, type SeoSiteRecord } from './seo/sites'
+import {
+  getSeoSiteById,
+  getSiteWordPressCredentials,
+  resolveSeoSite,
+  type SeoSiteRecord,
+  type SiteWordPressCredentials,
+} from './seo/sites'
 import { recordTrackedArticle } from './seo/tracked-articles'
-import { McpWordPressSeoAdapter } from './seo/wp-adapter'
+import {
+  publishArticleToWordPress,
+  renderGeneratedArticleHtml,
+  type GeneratedArticle,
+} from './seo/wp-publisher'
+import { compileArticleWritingPrompt } from './skills/compiler'
+import {
+  assertWithinHardSkillLimit,
+  resolveSkillBundle,
+  toAppliedSkillSnapshots,
+} from './skills/resolver'
+import { parseSkillOverride, type SkillOverride } from './skills/types'
 import type { CloudflareEnv } from './types'
 
 interface ExecutionRow {
@@ -33,24 +50,7 @@ interface SeoConfig {
   articleLength?: string
   publicationMode?: 'DRAFT' | 'PUBLISH'
   internalLinks?: Array<{ label: string; url: string }>
-}
-
-interface WordPressCredentials {
-  siteUrl: string
-  username: string
-  applicationPassword: string
-}
-
-interface GeneratedArticle {
-  seoTitle: string
-  h1: string
-  focusKeyword?: string
-  sections: Array<{ heading: string; level: 2 | 3; content: string }>
-  introduction: string
-  conclusion: string
-  metaDescription: string
-  seoKeywords: string[]
-  faq?: Array<{ question: string; answer: string }>
+  skillOverride?: SkillOverride
 }
 
 async function updateExecution(
@@ -94,10 +94,28 @@ function parsePositiveSiteId(value: unknown): number | null {
   return null
 }
 
+async function resolveTargetSiteRecord(
+  env: CloudflareEnv,
+  requestedSiteId: number | null,
+): Promise<SeoSiteRecord | null> {
+  if (requestedSiteId !== null) {
+    const site = await getSeoSiteById(env.DB, requestedSiteId)
+    return site && site.status === 'ACTIVE' ? site : null
+  }
+  try {
+    return await resolveSeoSite(env.DB)
+  } catch (error) {
+    if (error instanceof HTTPException && error.status === 404) {
+      return null
+    }
+    throw error
+  }
+}
+
 async function resolveTargetSiteAndCredentials(
   env: CloudflareEnv,
   requestedSiteId: number | null,
-): Promise<{ site: SeoSiteRecord | null; credentials: WordPressCredentials }> {
+): Promise<{ site: SeoSiteRecord | null; credentials: SiteWordPressCredentials }> {
   if (requestedSiteId !== null) {
     const site = await getSeoSiteById(env.DB, requestedSiteId)
     if (!site || site.status !== 'ACTIVE') {
@@ -127,7 +145,7 @@ async function resolveTargetSiteAndCredentials(
     }
   }
 
-  const fallbackCredentials = await integrationCredentials<WordPressCredentials>(env, 'WORDPRESS')
+  const fallbackCredentials = await integrationCredentials<SiteWordPressCredentials>(env, 'WORDPRESS')
   if (!fallbackCredentials?.siteUrl || !fallbackCredentials.username || !fallbackCredentials.applicationPassword) {
     throw new Error('WordPress integration is not connected')
   }
@@ -185,10 +203,14 @@ async function updateSheet(
   requireOk(response, 'Google Sheets update')
 }
 
-async function generateArticle(env: CloudflareEnv, prompt: string): Promise<GeneratedArticle> {
+async function generateArticle(
+  env: CloudflareEnv,
+  systemPrompt: string,
+  userContent: string,
+): Promise<GeneratedArticle> {
   const { data: article } = await requestAiChatJson<GeneratedArticle>(env, {
-    systemPrompt: 'Return only valid JSON for an SEO article.',
-    userContent: prompt,
+    systemPrompt,
+    userContent,
     defaultModel: 'gpt-6-luna',
     temperature: 0.7,
     timeoutMs: 120_000,
@@ -201,151 +223,6 @@ async function generateArticle(env: CloudflareEnv, prompt: string): Promise<Gene
     throw new Error('AI provider response has invalid sections or keywords')
   }
   return article
-}
-
-function normalizeTitle(value: string): string {
-  return value.replace(/<[^>]*>/g, '').trim().toLowerCase().replace(/\s+/g, ' ')
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-}
-
-function buildRankMathFocusKeywords(keyword: string, article: GeneratedArticle): string {
-  const primary = (article.focusKeyword || keyword).trim()
-  const extras = (article.seoKeywords || [])
-    .map((item) => String(item ?? '').trim())
-    .filter((item) => item && item.toLowerCase() !== primary.toLowerCase())
-    .slice(0, 2)
-  return [primary, ...extras].filter(Boolean).join(', ')
-}
-
-async function syncRankMathSeoMeta(
-  wpAdapter: McpWordPressSeoAdapter,
-  postId: number,
-  keyword: string,
-  article: GeneratedArticle,
-): Promise<void> {
-  const focusKeyword = buildRankMathFocusKeywords(keyword, article)
-  const description = article.metaDescription.replaceAll('&', 'và').trim().slice(0, 155)
-  const seoTitle = article.seoTitle.trim().slice(0, 65)
-
-  try {
-    await wpAdapter.updateSeoMeta(postId, {
-      focusKeyword,
-      seoTitle,
-      description,
-    })
-  } catch (error) {
-    console.warn(`Rank Math MCP SEO sync skipped for post ${postId}:`, error instanceof Error ? error.message : String(error))
-  }
-}
-
-async function createWordPressPost(
-  target: { site: SeoSiteRecord | null; credentials: WordPressCredentials },
-  executionId: string,
-  rowNumber: number,
-  keyword: string,
-  article: GeneratedArticle,
-  config: SeoConfig,
-): Promise<{ id: number; url: string }> {
-  const { site, credentials } = target
-  const base = new URL(credentials.siteUrl)
-  const rawSlugPrefix = site?.brandProfile.slugPrefix?.trim() || 'ihome'
-  const slugPrefix = rawSlugPrefix.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'ihome'
-  const slug = `${slugPrefix}-${executionId}-${rowNumber}`.toLowerCase().replace(/[^a-z0-9-]/g, '-')
-  const authorization = `Basic ${btoa(`${credentials.username}:${credentials.applicationPassword}`)}`
-  const postsUrl = `${base.origin}/wp-json/wp/v2/posts`
-
-  const lookup = await fetch(`${postsUrl}?slug=${encodeURIComponent(slug)}&status=publish,draft,pending&_fields=id,link`, {
-    headers: { authorization },
-    signal: AbortSignal.timeout(30_000),
-  })
-  requireOk(lookup, 'WordPress post lookup')
-  let existing = await lookup.json() as Array<{ id: number; link: string }>
-
-  // Prevent exact duplicate titles across published/draft/pending posts
-  if (!existing.length) {
-    const titleLookup = await fetch(
-      `${postsUrl}?search=${encodeURIComponent(article.seoTitle)}&status=publish,draft,pending&per_page=10&_fields=id,link,title`,
-      { headers: { authorization }, signal: AbortSignal.timeout(30_000) },
-    )
-    if (titleLookup.ok) {
-      const candidates = await titleLookup.json() as Array<{ id: number; link: string; title?: { rendered?: string } }>
-      const targetTitle = normalizeTitle(article.seoTitle)
-      const matched = candidates.find((item) => normalizeTitle(item.title?.rendered || '') === targetTitle)
-      if (matched) existing = [{ id: matched.id, link: matched.link }]
-    }
-  }
-
-  const faqHtml = Array.isArray(article.faq) && article.faq.length
-    ? [
-      '<h2>Câu hỏi thường gặp</h2>',
-      ...article.faq
-        .filter((item) => item?.question && item?.answer)
-        .map((item) => `<h3>${escapeHtml(item.question)}</h3><p>${item.answer}</p>`),
-    ].join('\n')
-    : ''
-
-  const bodyParts = [
-    article.introduction,
-    ...article.sections.map((section) => `<h${section.level}>${section.heading}</h${section.level}><p>${section.content}</p>`),
-    article.conclusion,
-    faqHtml,
-  ].filter(Boolean)
-
-  let content = bodyParts.join('\n')
-  if (Array.isArray(config.internalLinks) && config.internalLinks.length) {
-    const missingLinks = config.internalLinks.filter((link) => link?.url && link?.label && !content.includes(link.url))
-    if (missingLinks.length) {
-      const linksHtml = missingLinks
-        .map((link) => `<li><a href="${escapeHtml(link.url)}">${escapeHtml(link.label)}</a></li>`)
-        .join('')
-      const brandName = site ? site.brandProfile.brandName.trim() : 'iHome Store'
-      const internalLinksHeading = brandName ? `<h2>Xem thêm tại ${escapeHtml(brandName)}</h2>` : '<h2>Xem thêm</h2>'
-      content += `\n${internalLinksHeading}\n<ul>${linksHtml}</ul>`
-    }
-  }
-
-  const cleanExcerpt = article.metaDescription.replaceAll('&', 'và').trim().slice(0, 155)
-  const postBody = {
-    title: article.seoTitle,
-    content,
-    excerpt: cleanExcerpt,
-    slug,
-    status: config.publicationMode === 'PUBLISH' ? 'publish' : 'draft',
-  }
-  const response = existing.length
-    ? await fetch(`${postsUrl}/${existing[0].id}`, {
-      method: 'POST',
-      headers: { authorization, 'content-type': 'application/json' },
-      body: JSON.stringify(postBody),
-      signal: AbortSignal.timeout(60_000),
-    })
-    : await fetch(postsUrl, {
-      method: 'POST',
-      headers: { authorization, 'content-type': 'application/json' },
-      body: JSON.stringify(postBody),
-      signal: AbortSignal.timeout(60_000),
-    })
-  requireOk(response, 'WordPress post publish')
-  const post = await response.json() as { id?: number; link?: string }
-  if (!post.link || !post.id) throw new Error('WordPress returned no post ID or URL')
-
-  await syncRankMathSeoMeta(
-    new McpWordPressSeoAdapter(credentials, {
-      mcpNamespace: site?.brandProfile.mcpNamespace,
-      enabledPostTypes: site?.brandProfile.enabledPostTypes,
-    }),
-    post.id,
-    keyword,
-    article,
-  )
-  return { id: post.id, url: post.link }
 }
 
 export class SeoArticleWorkflow extends WorkflowEntrypoint<CloudflareEnv, { executionId: number }> {
@@ -379,6 +256,26 @@ export class SeoArticleWorkflow extends WorkflowEntrypoint<CloudflareEnv, { exec
         throw new Error('Configured SEO column mapping was not found in the spreadsheet')
       }
 
+      const compiledSkills = await step.do('resolve-article-skills', async () => {
+        const site = await resolveTargetSiteRecord(this.env, requestedSiteId)
+        const skillOverride = parseSkillOverride(config.skillOverride)
+        const bundle = await resolveSkillBundle(this.env.DB, {
+          taskType: 'SEO_ARTICLE_WRITING',
+          siteId: site?.id ?? requestedSiteId,
+          override: skillOverride,
+        })
+        assertWithinHardSkillLimit(bundle)
+        const compiled = compileArticleWritingPrompt(
+          site?.brandProfile ?? null,
+          bundle,
+          config.promptTemplate,
+        )
+        return {
+          systemPrompt: compiled.systemPrompt,
+          appliedSkills: toAppliedSkillSnapshots(bundle),
+        }
+      })
+
       const maxRows = Math.min(Math.max(config.batchSize || 5, 1), 50)
       const created: Array<{ keyword: string; url: string }> = []
       let processed = 0
@@ -403,10 +300,32 @@ export class SeoArticleWorkflow extends WorkflowEntrypoint<CloudflareEnv, { exec
             const internalLinksHint = Array.isArray(config.internalLinks) && config.internalLinks.length
               ? `\nNaturally weave in these internal links where relevant: ${config.internalLinks.map((l) => `${l.label} (${l.url})`).join('; ')}`
               : ''
-            const prompt = `${config.promptTemplate || 'Write an SEO article for the keyword.'}\nKeyword: ${keyword}\nLanguage: ${config.language || 'vi'}\nWriting style: ${config.writingStyle || 'professional'}\nArticle length: ${config.articleLength || '1500-2500 words'}${internalLinksHint}\nRequirements: seoTitle <= 60 chars containing the keyword; metaDescription 135-155 chars containing the keyword without '&'; include focusKeyword equal to the primary keyword.\nReturn JSON with seoTitle,h1,focusKeyword,sections,introduction,conclusion,metaDescription,seoKeywords,faq.`
-            const article = await generateArticle(this.env, prompt)
+            const userContent = `Keyword: ${keyword}\nLanguage: ${config.language || 'vi'}\nWriting style: ${config.writingStyle || 'professional'}\nArticle length: ${config.articleLength || '1500-2500 words'}${internalLinksHint}\nRequirements: seoTitle <= 60 chars containing the keyword; metaDescription 135-155 chars containing the keyword without '&'; include focusKeyword equal to the primary keyword.\nReturn JSON with seoTitle,h1,focusKeyword,sections,introduction,conclusion,metaDescription,seoKeywords,faq.`
+            const article = await generateArticle(this.env, compiledSkills.systemPrompt, userContent)
             const targetSite = await resolveTargetSiteAndCredentials(this.env, requestedSiteId)
-            const result = await createWordPressPost(targetSite, execution.execution_id, sheetRow, keyword, article, config)
+
+            const rawSlugPrefix = targetSite.site?.brandProfile.slugPrefix?.trim() || 'ihome'
+            const slugPrefix = rawSlugPrefix.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'ihome'
+            const slug = `${slugPrefix}-${execution.execution_id}-${sheetRow}`.toLowerCase().replace(/[^a-z0-9-]/g, '-')
+
+            const contentHtml = renderGeneratedArticleHtml(article, {
+              internalLinks: config.internalLinks,
+              brandName: targetSite.site ? targetSite.site.brandProfile.brandName.trim() : 'iHome Store',
+            })
+            const focusKeyword = (article.focusKeyword || keyword).trim()
+            const result = await publishArticleToWordPress({
+              site: targetSite.site,
+              credentials: targetSite.credentials,
+              title: article.h1 || article.seoTitle,
+              seoTitle: article.seoTitle,
+              metaDescription: article.metaDescription,
+              focusKeyword,
+              seoKeywords: article.seoKeywords,
+              contentHtml,
+              slug,
+              publicationMode: config.publicationMode === 'PUBLISH' ? 'PUBLISH' : 'DRAFT',
+              conflictMode: 'UPSERT_BY_SLUG',
+            })
             try {
               await recordTrackedArticle(this.env.DB, {
                 siteId: targetSite.site?.id ?? null,
@@ -414,7 +333,7 @@ export class SeoArticleWorkflow extends WorkflowEntrypoint<CloudflareEnv, { exec
                 wpPostId: result.id,
                 url: result.url,
                 title: article.seoTitle,
-                focusKeyword: (article.focusKeyword || keyword).trim(),
+                focusKeyword,
                 wpStatus: config.publicationMode === 'PUBLISH' ? 'publish' : 'draft',
               })
             } catch (trackError) {
@@ -438,7 +357,11 @@ export class SeoArticleWorkflow extends WorkflowEntrypoint<CloudflareEnv, { exec
         processed++
       }
 
-      await step.do('mark-execution-success', () => updateExecution(this.env, execution.id, 'SUCCESS', { processed, created }))
+      await step.do('mark-execution-success', () => updateExecution(this.env, execution.id, 'SUCCESS', {
+        processed,
+        created,
+        appliedSkills: compiledSkills.appliedSkills,
+      }))
     } catch (error) {
       const message = error instanceof Error ? error.message : 'SEO execution failed'
       await step.do('mark-execution-failed', () => updateExecution(this.env, execution.id, 'FAILED', {}, message))

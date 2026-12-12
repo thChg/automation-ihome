@@ -5,9 +5,12 @@ import {
   CheckCircle2,
   Circle,
   Clock,
+  Globe,
+  Layers,
   Loader2,
   MinusCircle,
   RefreshCw,
+  Sparkles,
   Square,
   XCircle,
 } from 'lucide-react'
@@ -307,6 +310,29 @@ export function SeoRunMonitor({
               {runDetail.processedUrls}/{runDetail.totalUrls} URL
             </span>
           </div>
+        </div>
+      )}
+
+      {runDetail && runDetail.appliedSkills && runDetail.appliedSkills.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border/70 bg-card/30 px-4 py-2 text-xs">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+            <Sparkles className="h-3 w-3 text-primary" />
+            Bộ Skill áp dụng:
+          </span>
+          {runDetail.appliedSkills.map((skill) => (
+            <Badge
+              key={skill.id}
+              variant={skill.scope === 'SITE' ? 'default' : 'secondary'}
+              className="gap-1 text-[11px]"
+            >
+              {skill.scope === 'GLOBAL' ? (
+                <Globe className="h-3 w-3 opacity-75" />
+              ) : (
+                <Layers className="h-3 w-3 opacity-75" />
+              )}
+              {skill.name}
+            </Badge>
+          ))}
         </div>
       )}
 

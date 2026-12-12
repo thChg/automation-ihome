@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import type { AppliedSkillSnapshot, SkillOverride } from './skills.api'
 
 export type SeoPostType = 'post' | 'product' | 'page'
 export type SeoRunMode = 'SYNC_ONLY' | 'SYNC_AND_OPTIMIZE'
@@ -105,6 +106,7 @@ export interface SeoJobConfig {
     quickWin: { minPosition: number; maxPosition: number; minImpressions: number }
     decay: { minPrevClicks: number; maxClickDropRatio: number }
   }
+  skillOverride?: SkillOverride
 }
 
 export interface SeoConfigResponse {
@@ -154,6 +156,7 @@ export interface SeoOptimizationRun {
   currentStepLabel?: string
   steps?: SeoRunStepItem[]
   gscPeriod?: SeoRunGscPeriod | null
+  appliedSkills?: AppliedSkillSnapshot[]
   workflowEngineStatus?: string | null
 }
 

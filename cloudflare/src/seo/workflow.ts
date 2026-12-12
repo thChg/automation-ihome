@@ -1,6 +1,13 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import { json, nowIso } from '../db'
 import { googleAccessToken, integrationConfig, integrationCredentials } from '../integrations'
+import { compileSeoAuditPrompt } from '../skills/compiler'
+import {
+  assertWithinHardSkillLimit,
+  resolveSkillBundle,
+  toAppliedSkillSnapshots,
+} from '../skills/resolver'
+import type { AppliedSkillSnapshot, CompiledPromptResult } from '../skills/types'
 import type { CloudflareEnv } from '../types'
 import { analyzeUrlWithAi, type AnalyzeUrlInput, type AnalyzeUrlOutput } from './ai'
 import { applyTaskToWordPress, sendZaloRunSummary } from './apply'
@@ -27,7 +34,7 @@ import {
   updateRunStepProgress,
 } from './progress'
 import { acquireRunLock, addSeoTaskLog, isRunCancelled, STALE_RUN_TIMEOUT_MS } from './run-lock'
-import { getSeoSiteById, resolveSeoSite, type SeoSiteRecord } from './sites'
+import { getSeoSiteById, resolveSeoSite, type SeoBrandProfile, type SeoSiteRecord } from './sites'
 import { recordTrackedArticle, syncDraftTrackedArticles } from './tracked-articles'
 import {
   parseSeoJobConfig,
@@ -450,6 +457,18 @@ async function syncGscAndCreateTasks(
   }
 }
 
+const DEFAULT_GENERIC_BRAND_PROFILE: SeoBrandProfile = {
+  brandName: '',
+  domain: '',
+  businessDescription: '',
+  language: 'vi',
+  allowedHotlines: [],
+  enabledPostTypes: ['post', 'product'],
+  excludedUrlPrefixes: [],
+  slugPrefix: 'post',
+  mcpNamespace: '',
+}
+
 export async function processSingleUrlTask(
   env: CloudflareEnv,
   step: WorkflowStep,
@@ -458,6 +477,7 @@ export async function processSingleUrlTask(
   periods: { currentStart: string; currentEnd: string },
   deps: WorkflowDeps,
   site: SeoSiteRecord | null = null,
+  compiledPrompt?: CompiledPromptResult,
 ): Promise<void> {
   const effectiveSiteId = site?.id ?? config.siteId ?? null
   try {
@@ -565,7 +585,9 @@ export async function processSingleUrlTask(
           prevClicks: fetchResult.gscBaseline.prevClicks,
         },
         topQueries: fetchResult.topQueries,
-        ...(site ? { brandProfile: site.brandProfile } : {}),
+        ...(site ? { brandProfile: site.brandProfile, siteId: site.id } : effectiveSiteId ? { siteId: effectiveSiteId } : {}),
+        ...(config.skillOverride ? { skillOverride: config.skillOverride } : {}),
+        ...(compiledPrompt ? { compiledPrompt } : {}),
       })
 
       const validation = validateSeoProposal({
@@ -651,6 +673,7 @@ async function refreshRunCountersAndFinalize(
   env: CloudflareEnv,
   executionId: number,
   runId: number,
+  appliedSkills?: AppliedSkillSnapshot[],
 ) {
   if (await isRunCancelled(env.DB, runId)) {
     return {
@@ -751,7 +774,13 @@ async function refreshRunCountersAndFinalize(
     `).bind(
       summary.failed > 0 && summary.applied === 0 && summary.pendingApproval === 0 && summary.totalUrls > 0 ? 'FAILED' : 'SUCCESS',
       ts,
-      json({ ...existingSummary, runId, ...summary, progress: finalProgress }),
+      json({
+        ...existingSummary,
+        runId,
+        ...summary,
+        progress: finalProgress,
+        appliedSkills: appliedSkills ?? (Array.isArray(existingSummary.appliedSkills) ? existingSummary.appliedSkills : []),
+      }),
       summary.failed > 0 ? `${summary.failed} URL thất bại trong đợt chạy SEO` : null,
       ts,
       executionId,
@@ -894,6 +923,9 @@ export async function executeSeoOptimizationRun(
       })
     }
 
+    let compiledPrompt: CompiledPromptResult | undefined
+    let appliedSkills: AppliedSkillSnapshot[] = []
+
     if (taskIds.length > 0) {
       if (await isRunCancelled(env.DB, ctx.runId)) return
 
@@ -918,17 +950,46 @@ export async function executeSeoOptimizationRun(
       if (!wpPreflight.ok) {
         throw new Error(wpPreflight.error)
       }
+
+      const resolvedSkills = await step.do('resolve-seo-skills', async () => {
+        const bundle = await resolveSkillBundle(env.DB, {
+          taskType: 'SEO_AUDIT_OPTIMIZE',
+          siteId: ctx.siteId,
+          override: ctx.config.skillOverride,
+        })
+        assertWithinHardSkillLimit(bundle)
+        const compiled = compileSeoAuditPrompt(
+          ctx.site?.brandProfile ?? DEFAULT_GENERIC_BRAND_PROFILE,
+          bundle,
+        )
+        const snapshots = toAppliedSkillSnapshots(bundle)
+
+        const execRow = await env.DB.prepare('SELECT output_summary FROM automation_executions WHERE id = ?')
+          .bind(ctx.executionId)
+          .first<{ output_summary: string | null }>()
+        const existingSummary = parseOutputSummaryObject(execRow?.output_summary)
+        await env.DB.prepare(`
+          UPDATE automation_executions SET output_summary = ?, updated_at = ? WHERE id = ?
+        `).bind(json({ ...existingSummary, appliedSkills: snapshots }), nowIso(), ctx.executionId).run()
+
+        return {
+          compiledPrompt: compiled,
+          appliedSkills: snapshots,
+        }
+      })
+      compiledPrompt = resolvedSkills.compiledPrompt
+      appliedSkills = resolvedSkills.appliedSkills
     }
 
     for (const taskId of taskIds) {
       if (await isRunCancelled(env.DB, ctx.runId)) return
-      await processSingleUrlTask(env, step, taskId, ctx.config, periods, deps, ctx.site)
+      await processSingleUrlTask(env, step, taskId, ctx.config, periods, deps, ctx.site, compiledPrompt)
       if (await isRunCancelled(env.DB, ctx.runId)) return
       await step.sleep(`pace-${taskId}`, '3 seconds')
     }
 
     if (await isRunCancelled(env.DB, ctx.runId)) return
-    const finalized = await step.do('finalize-run', () => refreshRunCountersAndFinalize(env, ctx.executionId, ctx.runId))
+    const finalized = await step.do('finalize-run', () => refreshRunCountersAndFinalize(env, ctx.executionId, ctx.runId, appliedSkills))
     if (finalized.status === 'CANCELLED') return
 
     if (!params.retryTaskId && ctx.config.mode === 'SYNC_AND_OPTIMIZE' && ctx.config.notifyZaloGroupIds.length > 0) {

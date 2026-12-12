@@ -57,7 +57,12 @@ import {
 } from '../../components/ui'
 import { extractApiError, formatDateVi } from '../../lib/utils'
 import { JobDraftForm } from './JobDraftForm'
-import { emptyJobDraft, type JobDraft } from './jobDraft'
+import {
+  emptyJobDraft,
+  parseJobSkillOverride,
+  serializeJobSkillOverride,
+  type JobDraft,
+} from './jobDraft'
 
 function toJobDraft(job: AutomationJob): JobDraft {
   const scheduleConfig = job.scheduleConfig as { hour?: number; minute?: number }
@@ -77,6 +82,7 @@ function toJobDraft(job: AutomationJob): JobDraft {
     titleColumn: String(jobConfig.titleColumn ?? 'Title'),
     urlColumn: String(jobConfig.urlColumn ?? 'URL'),
     publicationMode: jobConfig.publicationMode === 'PUBLISH' ? 'PUBLISH' : 'DRAFT',
+    skillOverride: parseJobSkillOverride(jobConfig.skillOverride),
     recipientGroupIds: Array.isArray(jobConfig.recipientGroupIds) ? jobConfig.recipientGroupIds.map(String).join(', ') : '',
     messageText: String(jobConfig.messageText ?? ''),
   }
@@ -227,6 +233,7 @@ export function AutomationJobsPage({ onMutated }: { onMutated?: () => void }) {
           urlColumn: jobDraft.urlColumn.trim(),
           batchSize: 5,
           publicationMode: jobDraft.publicationMode,
+          skillOverride: serializeJobSkillOverride(jobDraft.skillOverride),
         }
         : {
           recipientGroupIds: jobDraft.recipientGroupIds
