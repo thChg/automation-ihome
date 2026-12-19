@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import { requireAdmin, type AppEnv } from '../auth'
-import { nowIso, parseId, serializeRow, serializeRows } from '../db'
+import { requireAdmin, type AppEnv } from '../lib/auth'
+import { nowIso, parseId, serializeRow, serializeRows } from '../lib/db'
 
 export const userRoutes = new Hono<AppEnv>()
 

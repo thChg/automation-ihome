@@ -1,28 +1,28 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
 import { HTTPException } from 'hono/http-exception'
-import { requestAiChatJson } from './ai-client'
-import { integrationCredentials, googleAccessToken } from './integrations'
+import { requestAiChatJson } from '../lib/ai-client'
+import { integrationCredentials, googleAccessToken } from '../integrations/service'
 import {
   getSeoSiteById,
   getSiteWordPressCredentials,
   resolveSeoSite,
   type SeoSiteRecord,
   type SiteWordPressCredentials,
-} from './seo/sites'
-import { recordTrackedArticle } from './seo/tracked-articles'
+} from '../seo/sites'
+import { recordTrackedArticle } from '../seo/tracked-articles'
 import {
   publishArticleToWordPress,
   renderGeneratedArticleHtml,
   type GeneratedArticle,
-} from './seo/wp-publisher'
-import { compileArticleWritingPrompt } from './skills/compiler'
+} from '../seo/wp-publisher'
+import { compileArticleWritingPrompt } from '../skills/compiler'
 import {
   assertWithinHardSkillLimit,
   resolveSkillBundle,
   toAppliedSkillSnapshots,
-} from './skills/resolver'
-import { parseSkillOverride, type SkillOverride } from './skills/types'
-import type { CloudflareEnv } from './types'
+} from '../skills/resolver'
+import { parseSkillOverride, type SkillOverride } from '../skills/types'
+import type { CloudflareEnv } from '../lib/types'
 
 interface ExecutionRow {
   id: number

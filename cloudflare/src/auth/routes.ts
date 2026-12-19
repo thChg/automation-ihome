@@ -1,9 +1,9 @@
 import { compare, hash } from 'bcryptjs'
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import { clearSessionCookie, createSessionToken, getSessionUser, setSessionCookie, type AppEnv } from '../auth'
-import { nowIso, serializeRow } from '../db'
-import { readJson, requiredString } from '../http'
+import { clearSessionCookie, createSessionToken, getSessionUser, setSessionCookie, type AppEnv } from '../lib/auth'
+import { nowIso, serializeRow } from '../lib/db'
+import { readJson, requiredString } from '../lib/http'
 
 export const authRoutes = new Hono<AppEnv>()
 
