@@ -1,18 +1,20 @@
 import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import type { AppEnv } from '../auth'
-import { parseId } from '../db'
-import { readJson } from '../http'
-import type { JsonRecord } from '../types'
+import type { AppEnv } from '../lib/auth'
+import { parseId } from '../lib/db'
+import { readJson } from '../lib/http'
+import type { JsonRecord } from '../lib/types'
 import {
   createDrafts,
   deleteDraft,
   getDraftById,
   listDrafts,
+  listSiteMedia,
   parseDraftStatusFilter,
   parsePositiveIntParam,
   publishDraft,
   regenerateDraft,
+  suggestTopics,
   updateDraft,
 } from './service'
 
@@ -32,6 +34,27 @@ async function readOptionalJson(context: Context<AppEnv>): Promise<JsonRecord> {
 }
 
 export const writerRoutes = new Hono<AppEnv>()
+
+writerRoutes.get('/media', async (context) => {
+  const siteIdRaw = context.req.query('siteId')
+  const q = context.req.query('q') ?? ''
+  if (!siteIdRaw || !siteIdRaw.trim()) {
+    throw new HTTPException(400, { message: 'Vui lòng truyền siteId.' })
+  }
+  const items = await listSiteMedia(context.env, siteIdRaw, q)
+  return context.json({ items })
+})
+
+writerRoutes.post('/suggest-topics', async (context) => {
+  const body = await readJson(context)
+  const result = await suggestTopics(context.env, {
+    siteId: body.siteId,
+    keyword: body.keyword,
+    count: body.count,
+    language: body.language,
+  })
+  return context.json(result)
+})
 
 writerRoutes.get('/drafts', async (context) => {
   const siteIdRaw = context.req.query('siteId')
@@ -68,6 +91,7 @@ writerRoutes.post('/drafts', async (context) => {
   const created = await createDrafts(context.env, context.get('user').id, {
     siteId: body.siteId,
     keywords: body.keywords,
+    items: body.items,
     brief: body.brief,
     language: body.language,
     writingStyle: body.writingStyle,
@@ -90,6 +114,8 @@ writerRoutes.patch('/drafts/:id', async (context) => {
     slug: body.slug,
     metaDescription: body.metaDescription,
     renderedHtml: body.renderedHtml,
+    featuredMediaId: body.featuredMediaId,
+    featuredMediaUrl: body.featuredMediaUrl,
   })
   return context.json(updated)
 })
@@ -115,6 +141,7 @@ writerRoutes.post('/drafts/:id/publish', async (context) => {
   const body = await readOptionalJson(context)
   const published = await publishDraft(context.env, id, {
     publicationMode: body.publicationMode,
+    scheduledAt: body.scheduledAt,
   })
   return context.json(published)
 })

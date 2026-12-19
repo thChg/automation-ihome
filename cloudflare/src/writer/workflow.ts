@@ -1,7 +1,20 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
-import { requestAiChatJson } from '../ai-client'
-import { json, nowIso } from '../db'
-import { getSeoSiteById } from '../seo/sites'
+import { requestAiChatJson, type AiTokenUsage } from '../lib/ai-client'
+import { json, nowIso } from '../lib/db'
+import {
+  discoverVerifiedProductLinks,
+  type DiscoveredProductLinks,
+} from '../products/wc-client'
+import { ensureRankMathTocBlock } from '../products/workflow'
+import {
+  getSeoSiteById,
+  getSiteWooCommerceCredentials,
+  getSiteWordPressCredentials,
+} from '../seo/sites'
+import {
+  fetchWordPressMediaCandidates,
+  type ArticleInlineImageItem,
+} from '../seo/wp-media'
 import {
   buildEvergreenSlug,
   renderGeneratedArticleHtml,
@@ -13,8 +26,29 @@ import {
   resolveSkillBundle,
   toAppliedSkillSnapshots,
 } from '../skills/resolver'
-import type { CloudflareEnv } from '../types'
-import { getDraftById, type SeoDraftDetail } from './service'
+import type { CloudflareEnv } from '../lib/types'
+import { getDraftById } from './service'
+import {
+  buildBlogRepairUserContent,
+  buildWriterUserContent,
+  fetchBlogSerperGrounding,
+  mergeInternalLinks,
+} from './workflow-prompts'
+import {
+  auditGeneratedBlogSeo,
+  ensureBlogExternalLink,
+  injectInlineImagesIntoHtml,
+  selectMediaForArticle,
+  validateAndNormalizeArticle,
+} from './workflow-sanitize'
+import type { BlogSeoAuditIssue, BlogSeoAuditResult } from './workflow-sanitize'
+
+export {
+  auditGeneratedBlogSeo,
+  fetchBlogSerperGrounding,
+  injectInlineImagesIntoHtml,
+}
+export type { BlogSeoAuditIssue, BlogSeoAuditResult }
 
 export interface SeoDraftWorkflowParams {
   draftIds: number[]
@@ -26,6 +60,14 @@ const AI_RETRY_OPTIONS = {
     delay: '5 seconds' as const,
     backoff: 'exponential' as const,
   },
+}
+
+function mergeTokenUsage(a: AiTokenUsage, b: AiTokenUsage): AiTokenUsage {
+  return {
+    promptTokens: (a.promptTokens || 0) + (b.promptTokens || 0),
+    completionTokens: (a.completionTokens || 0) + (b.completionTokens || 0),
+    totalTokens: (a.totalTokens || 0) + (b.totalTokens || 0),
+  }
 }
 
 function normalizeDraftIds(rawIds: unknown): number[] {
@@ -40,81 +82,6 @@ function normalizeDraftIds(rawIds: unknown): number[] {
     }
   }
   return result
-}
-
-function buildWriterUserContent(draft: SeoDraftDetail, fallbackLanguage: string): string {
-  const lines = [
-    `Keyword: ${draft.keyword}`,
-    `Language: ${draft.language || fallbackLanguage || 'vi'}`,
-    `Writing style: ${draft.writingStyle || 'professional'}`,
-    `Article length: ${draft.articleLength || '1500-2500 words'}`,
-  ]
-
-  if (draft.brief.trim()) {
-    lines.push(`Editorial brief / angle:\n${draft.brief.trim()}`)
-  }
-
-  if (draft.internalLinks.length > 0) {
-    lines.push(
-      `Naturally weave in these internal links where relevant: ${draft.internalLinks
-        .map((link) => `${link.label} (${link.url})`)
-        .join('; ')}`,
-    )
-  }
-
-  lines.push(
-    "Requirements: seoTitle 45-60 chars containing the primary focus keyword without '&'; metaDescription 130-155 chars containing the primary focus keyword without '&'; include focusKeyword equal to the primary keyword.",
-  )
-  lines.push(
-    'Return JSON with seoTitle, h1, focusKeyword, sections, introduction, conclusion, metaDescription, seoKeywords, faq.',
-  )
-
-  return lines.join('\n')
-}
-
-function validateAndNormalizeArticle(
-  article: GeneratedArticle,
-  fallbackKeyword: string,
-): GeneratedArticle {
-  if (
-    !article ||
-    typeof article !== 'object' ||
-    typeof article.seoTitle !== 'string' ||
-    !article.seoTitle.trim() ||
-    typeof article.h1 !== 'string' ||
-    !article.h1.trim() ||
-    typeof article.introduction !== 'string' ||
-    !article.introduction.trim() ||
-    typeof article.conclusion !== 'string' ||
-    !article.conclusion.trim() ||
-    typeof article.metaDescription !== 'string' ||
-    !article.metaDescription.trim()
-  ) {
-    throw new Error('AI provider response is missing required SEO fields')
-  }
-
-  if (!Array.isArray(article.sections) || !Array.isArray(article.seoKeywords)) {
-    throw new Error('AI provider response has invalid sections or keywords')
-  }
-
-  const seoKeywords = article.seoKeywords
-    .map((item) => String(item ?? '').normalize('NFC').trim())
-    .filter(Boolean)
-
-  return {
-    ...article,
-    seoTitle: article.seoTitle.normalize('NFC').trim(),
-    h1: article.h1.normalize('NFC').trim(),
-    focusKeyword: (typeof article.focusKeyword === 'string' && article.focusKeyword.trim()
-      ? article.focusKeyword
-      : fallbackKeyword
-    )
-      .normalize('NFC')
-      .trim(),
-    metaDescription: article.metaDescription.normalize('NFC').trim(),
-    seoKeywords,
-    faq: Array.isArray(article.faq) ? article.faq : [],
-  }
 }
 
 export class SeoDraftWorkflow extends WorkflowEntrypoint<CloudflareEnv, SeoDraftWorkflowParams> {
@@ -156,14 +123,39 @@ export class SeoDraftWorkflow extends WorkflowEntrypoint<CloudflareEnv, SeoDraft
           })
           assertWithinHardSkillLimit(bundle)
 
+          const ownOrigin =
+            site.wpSiteUrl?.trim() ||
+            (site.brandProfile.domain?.trim() ? `https://${site.brandProfile.domain.trim()}` : '')
+
+          const [wpCredentials, wcCredentials] = await Promise.all([
+            getSiteWordPressCredentials(this.env, site.id),
+            getSiteWooCommerceCredentials(this.env, site.id),
+          ])
+
+          const discovered: DiscoveredProductLinks = ownOrigin
+            ? await discoverVerifiedProductLinks({
+              siteOrigin: ownOrigin,
+              wpCredentials,
+              wcCredentials,
+              productName: draft.keyword,
+            })
+            : { internalLinks: [], externalLinks: [] }
+
+          const grounding = await fetchBlogSerperGrounding(this.env, draft.keyword)
+          const mergedInternalLinks = mergeInternalLinks(draft.internalLinks, discovered.internalLinks)
+
           const effectiveLanguage = draft.language || site.brandProfile.language || 'vi'
           const compiled = compileArticleWritingPrompt(
             { ...site.brandProfile, language: effectiveLanguage },
             bundle,
           )
-          const userContent = buildWriterUserContent(draft, site.brandProfile.language || 'vi')
+          const userContent = buildWriterUserContent(draft, site.brandProfile.language || 'vi', {
+            mergedInternalLinks,
+            discoveredExternalLinks: discovered.externalLinks,
+            grounding,
+          })
 
-          const { data: rawArticle, tokenUsage } = await requestAiChatJson<GeneratedArticle>(this.env, {
+          const { data: rawArticle, tokenUsage: initialTokenUsage } = await requestAiChatJson<GeneratedArticle>(this.env, {
             systemPrompt: compiled.systemPrompt,
             userContent,
             defaultModel: 'gpt-6-luna',
@@ -172,15 +164,87 @@ export class SeoDraftWorkflow extends WorkflowEntrypoint<CloudflareEnv, SeoDraft
             errorPrefix: 'AI provider request',
           })
 
-          const article = validateAndNormalizeArticle(rawArticle, draft.keyword)
+          const brandName = site.brandProfile.brandName.trim() || site.name
+          const renderWithInfrastructure = (candidate: GeneratedArticle): string => {
+            const baseHtml = renderGeneratedArticleHtml(candidate, {
+              internalLinks: mergedInternalLinks,
+              brandName,
+            })
+            const withExternal = ensureBlogExternalLink(baseHtml, ownOrigin, discovered.externalLinks)
+            return ensureRankMathTocBlock(withExternal)
+          }
+
+          let article = validateAndNormalizeArticle(rawArticle, draft.keyword)
+          let renderedHtml = renderWithInfrastructure(article)
+          let tokenUsage = initialTokenUsage
+
+          const initialAudit = auditGeneratedBlogSeo(article, renderedHtml, {
+            ownOrigin,
+            articleLength: draft.articleLength,
+            availableInternalLinks: mergedInternalLinks.length,
+            availableExternalLinks: discovered.externalLinks.length,
+          })
+          if (!initialAudit.passed && initialAudit.issues.length > 0) {
+            try {
+              const { data: repairedRaw, tokenUsage: repairTokenUsage } = await requestAiChatJson<GeneratedArticle>(this.env, {
+                systemPrompt: compiled.systemPrompt,
+                userContent: buildBlogRepairUserContent(
+                  article,
+                  initialAudit.issues,
+                  mergedInternalLinks,
+                  discovered.externalLinks,
+                ),
+                defaultModel: 'gpt-6-luna',
+                temperature: 0.4,
+                timeoutMs: 120_000,
+                errorPrefix: 'AI blog auto-repair',
+              })
+              article = validateAndNormalizeArticle(repairedRaw, draft.keyword)
+              renderedHtml = renderWithInfrastructure(article)
+              tokenUsage = mergeTokenUsage(initialTokenUsage, repairTokenUsage)
+            } catch {
+              // Keep initial normalized article & rendered HTML if repair fails
+            }
+          }
+
+          let featuredMediaId: number | null = null
+          let featuredMediaUrl: string | null = null
+          let inlineImages: ArticleInlineImageItem[] = []
+
+          if (wpCredentials) {
+            try {
+              const mediaCandidates = await fetchWordPressMediaCandidates(wpCredentials, draft.keyword, {
+                limit: 40,
+                timeoutMs: 12_000,
+              })
+              if (mediaCandidates.length > 0) {
+                const selectedMedia = await selectMediaForArticle(this.env, {
+                  article,
+                  language: effectiveLanguage,
+                  candidates: mediaCandidates,
+                })
+                featuredMediaId = selectedMedia.featuredMediaId
+                featuredMediaUrl = selectedMedia.featuredMediaUrl
+                inlineImages = selectedMedia.inlineImages
+                if (selectedMedia.tokenUsage) {
+                  tokenUsage = mergeTokenUsage(tokenUsage, selectedMedia.tokenUsage)
+                }
+                if (inlineImages.length > 0) {
+                  renderedHtml = injectInlineImagesIntoHtml(renderedHtml, inlineImages)
+                }
+              }
+            } catch (mediaError) {
+              console.warn(
+                `WordPress media selection skipped for draft ${draftId}:`,
+                mediaError instanceof Error ? mediaError.message : String(mediaError),
+              )
+            }
+          }
+
           const slug = buildEvergreenSlug(
             article.h1 || article.seoTitle || draft.keyword,
             site.brandProfile.slugPrefix || 'bai-viet',
           )
-          const renderedHtml = renderGeneratedArticleHtml(article, {
-            internalLinks: draft.internalLinks,
-            brandName: site.brandProfile.brandName.trim() || site.name,
-          })
           const appliedSkills = toAppliedSkillSnapshots(bundle)
 
           await this.env.DB.prepare(
@@ -188,6 +252,9 @@ export class SeoDraftWorkflow extends WorkflowEntrypoint<CloudflareEnv, SeoDraft
              SET article_json = ?,
                  slug = ?,
                  rendered_html = ?,
+                 featured_media_id = ?,
+                 featured_media_url = ?,
+                 media_json = ?,
                  applied_skills_json = ?,
                  token_usage_json = ?,
                  status = 'READY',
@@ -199,6 +266,9 @@ export class SeoDraftWorkflow extends WorkflowEntrypoint<CloudflareEnv, SeoDraft
               json(article),
               slug,
               renderedHtml,
+              featuredMediaId,
+              featuredMediaUrl,
+              json(inlineImages),
               json(appliedSkills),
               json(tokenUsage),
               nowIso(),
