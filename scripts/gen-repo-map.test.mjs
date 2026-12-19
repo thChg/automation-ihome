@@ -131,4 +131,47 @@ describe('generateRepoMap & CLI --check', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  it('recursively resolves nested Hono .route() mounts into the generated API route table', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'repo-map-nested-'))
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'cloudflare/src/seo/routes'), { recursive: true })
+      fs.mkdirSync(path.join(tmpDir, 'cloudflare/migrations'), { recursive: true })
+      fs.mkdirSync(path.join(tmpDir, 'frontend/src/api'), { recursive: true })
+      fs.mkdirSync(path.join(tmpDir, 'frontend/src/features'), { recursive: true })
+      fs.writeFileSync(
+        path.join(tmpDir, 'cloudflare/src/api.ts'),
+        [
+          "import { Hono } from 'hono'",
+          "import { seoRoutes } from './seo/routes'",
+          'export const api = new Hono()',
+          "api.route('/api/automation/seo', seoRoutes)",
+        ].join('\n'),
+      )
+      fs.writeFileSync(
+        path.join(tmpDir, 'cloudflare/src/seo/routes.ts'),
+        [
+          "import { Hono } from 'hono'",
+          "import { seoSiteRoutes } from './routes/sites'",
+          'export const seoRoutes = new Hono()',
+          "seoRoutes.route('/sites', seoSiteRoutes)",
+        ].join('\n'),
+      )
+      fs.writeFileSync(
+        path.join(tmpDir, 'cloudflare/src/seo/routes/sites.ts'),
+        [
+          "import { Hono } from 'hono'",
+          'export const seoSiteRoutes = new Hono()',
+          "seoSiteRoutes.get('/', () => {})",
+          "seoSiteRoutes.post('/:siteId/wordpress', () => {})",
+        ].join('\n'),
+      )
+
+      const map = generateRepoMap(tmpDir)
+      assert.match(map, /\| GET \| `\/api\/automation\/seo\/sites` \| `cloudflare\/src\/seo\/routes\/sites\.ts` \|/)
+      assert.match(map, /\| POST \| `\/api\/automation\/seo\/sites\/:siteId\/wordpress` \| `cloudflare\/src\/seo\/routes\/sites\.ts` \|/)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
 })
