@@ -1,9 +1,8 @@
-import { Archive, CheckCircle2, Globe, Plug, RefreshCw, ShieldCheck, ShoppingBag } from 'lucide-react'
+import { Archive, Globe, RefreshCw } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { seoApi, type SeoBrandProfile, type SeoPostType, type SeoSite } from '../../api'
 import {
-  Badge,
   Button,
   ConfirmDialog,
   Input,
@@ -21,10 +20,16 @@ import {
   SheetHeader,
   SheetTitle,
   Switch,
-  Textarea,
 } from '../../components/ui'
 import { extractApiError } from '../../lib/utils'
 import { validateSiteWpCredentialsSubmission } from './seo-validation'
+import {
+  createInitialFormState,
+  parseListInput,
+  type SiteFormState,
+} from './site-manager/site-form-state'
+import { SiteBrandProfileFields } from './site-manager/SiteBrandProfileFields'
+import { SiteCredentialsFields } from './site-manager/SiteCredentialsFields'
 
 interface SeoSiteManagerSheetProps {
   open: boolean
@@ -34,71 +39,6 @@ interface SeoSiteManagerSheetProps {
   onWpSaved?: (site: SeoSite) => Promise<void> | void
   onDeleted?: (siteId: number) => Promise<void> | void
   canDelete?: boolean
-}
-
-interface SiteFormState {
-  name: string
-  slug: string
-  isDefault: boolean
-  gscSiteUrl: string
-  wpSiteUrl: string
-  wpUsername: string
-  applicationPassword: string
-  wcConsumerKey: string
-  wcConsumerSecret: string
-  brandName: string
-  domain: string
-  businessDescription: string
-  allowedHotlinesText: string
-  enabledPostTypes: SeoPostType[]
-  excludedUrlPrefixesText: string
-  slugPrefix: string
-  mcpNamespace: string
-  customPromptNotes: string
-}
-
-const POST_TYPE_OPTIONS: ReadonlyArray<{ value: SeoPostType; label: string; hint: string }> = [
-  { value: 'post', label: 'Bài viết (post)', hint: 'Blog / tin tức / hướng dẫn' },
-  { value: 'product', label: 'Sản phẩm (product)', hint: 'WooCommerce — chỉ sửa Meta' },
-  { value: 'page', label: 'Trang tĩnh (page)', hint: 'Landing page / giới thiệu' },
-]
-
-function createInitialFormState(site: SeoSite | null): SiteFormState {
-  return {
-    name: site?.name ?? '',
-    slug: site?.slug ?? '',
-    isDefault: site?.isDefault ?? false,
-    gscSiteUrl: site?.gscSiteUrl ?? '',
-    wpSiteUrl: site?.wpSiteUrl ?? '',
-    wpUsername: site?.wpUsername ?? '',
-    applicationPassword: '',
-    wcConsumerKey: '',
-    wcConsumerSecret: '',
-    brandName: site?.brandProfile.brandName ?? '',
-    domain: site?.brandProfile.domain ?? '',
-    businessDescription: site?.brandProfile.businessDescription ?? '',
-    allowedHotlinesText: (site?.brandProfile.allowedHotlines ?? []).join(', '),
-    enabledPostTypes:
-      site?.brandProfile.enabledPostTypes && site.brandProfile.enabledPostTypes.length > 0
-        ? site.brandProfile.enabledPostTypes
-        : ['post', 'product'],
-    excludedUrlPrefixesText: (site?.brandProfile.excludedUrlPrefixes ?? []).join(', '),
-    slugPrefix: site?.brandProfile.slugPrefix ?? '',
-    mcpNamespace: site?.brandProfile.mcpNamespace || 'ihome',
-    customPromptNotes: site?.brandProfile.customPromptNotes ?? '',
-  }
-}
-
-function parseListInput(raw: string): string[] {
-  const result: string[] = []
-  const seen = new Set<string>()
-  for (const part of raw.split(/[\n,]+/)) {
-    const trimmed = part.trim()
-    if (!trimmed || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    result.push(trimmed)
-  }
-  return result
 }
 
 interface SeoSiteManagerFormProps {
@@ -293,6 +233,7 @@ function SeoSiteManagerForm({
       allowedHotlines: parseListInput(form.allowedHotlinesText),
       enabledPostTypes: form.enabledPostTypes,
       excludedUrlPrefixes: parseListInput(form.excludedUrlPrefixesText),
+      competitorDomains: parseListInput(form.competitorDomainsText),
       slugPrefix: form.slugPrefix.trim(),
       mcpNamespace: form.mcpNamespace.trim() || 'ihome',
       customPromptNotes: form.customPromptNotes.trim(),
@@ -529,281 +470,21 @@ function SeoSiteManagerForm({
             )}
           </section>
 
-          {/* WordPress Connection */}
-          <section className="space-y-4 border-t border-border pt-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                <Plug className="h-3.5 w-3.5 text-primary" />
-                <span>Kết nối WordPress (REST API)</span>
-              </div>
-              {isEditMode && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={persistedSite.wpStatus === 'CONNECTED' ? 'success' : 'warning'}>
-                    WP: {persistedSite.wpStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
-                  </Badge>
-                  <Badge variant={persistedSite.wcStatus === 'CONNECTED' ? 'success' : 'secondary'}>
-                    WC: {persistedSite.wcStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
-                  </Badge>
-                </div>
-              )}
-            </div>
+          <SiteCredentialsFields
+            form={form}
+            persistedSite={persistedSite}
+            busyAction={busyAction}
+            isBusy={isBusy}
+            updateField={updateField}
+            onSaveWordPress={() => void handleSaveWordPress()}
+            onSaveWooCommerce={() => void handleSaveWooCommerce()}
+          />
 
-            <div className="space-y-1.5">
-              <Label htmlFor="site-wp-url">WordPress Site URL</Label>
-              <Input
-                id="site-wp-url"
-                className="font-mono"
-                placeholder="https://example.com"
-                value={form.wpSiteUrl}
-                onChange={(e) => updateField('wpSiteUrl', e.target.value)}
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="site-wp-username">WordPress Username</Label>
-                <Input
-                  id="site-wp-username"
-                  placeholder="admin"
-                  value={form.wpUsername}
-                  onChange={(e) => updateField('wpUsername', e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="site-wp-password">Application Password</Label>
-                <Input
-                  id="site-wp-password"
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder={isEditMode ? 'Nhập để cập nhật mật khẩu mới' : 'xxxx xxxx xxxx xxxx'}
-                  value={form.applicationPassword}
-                  onChange={(e) => updateField('applicationPassword', e.target.value)}
-                />
-              </div>
-            </div>
-
-            {isEditMode ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
-                <p className="text-xs text-muted-foreground">
-                  Kiểm tra xác thực REST API và lưu thông tin đăng nhập WordPress riêng cho site này.
-                </p>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  loading={busyAction === 'save-wp'}
-                  disabled={isBusy && busyAction !== 'save-wp'}
-                  onClick={() => void handleSaveWordPress()}
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Kiểm tra &amp; Lưu WordPress
-                </Button>
-              </div>
-            ) : (
-              <p className="text-[11px] text-muted-foreground">
-                Nếu nhập đủ URL, Username và Application Password, hệ thống sẽ tự động kiểm tra và lưu kết nối WordPress ngay khi tạo site.
-              </p>
-            )}
-          </section>
-
-          {/* WooCommerce REST API v3 */}
-          <section className="space-y-4 border-t border-border pt-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                <ShoppingBag className="h-3.5 w-3.5 text-primary" />
-                <span>Kết nối WooCommerce (REST API v3)</span>
-              </div>
-              {isEditMode && (
-                <Badge variant={persistedSite.wcStatus === 'CONNECTED' ? 'success' : 'secondary'}>
-                  {persistedSite.wcStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
-                </Badge>
-              )}
-            </div>
-
-            {isEditMode ? (
-              <>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="site-wc-key">Consumer Key (ck_...)</Label>
-                    <Input
-                      id="site-wc-key"
-                      type="password"
-                      autoComplete="new-password"
-                      className="font-mono"
-                      placeholder={
-                        persistedSite.wcStatus === 'CONNECTED'
-                          ? 'Nhập để cập nhật Consumer Key mới'
-                          : 'ck_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
-                      }
-                      value={form.wcConsumerKey}
-                      onChange={(e) => updateField('wcConsumerKey', e.target.value)}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="site-wc-secret">Consumer Secret (cs_...)</Label>
-                    <Input
-                      id="site-wc-secret"
-                      type="password"
-                      autoComplete="new-password"
-                      className="font-mono"
-                      placeholder={
-                        persistedSite.wcStatus === 'CONNECTED'
-                          ? 'Nhập để cập nhật Consumer Secret mới'
-                          : 'cs_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
-                      }
-                      value={form.wcConsumerSecret}
-                      onChange={(e) => updateField('wcConsumerSecret', e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
-                  <p className="text-xs text-muted-foreground">
-                    WooCommerce → Cài đặt → Nâng cao → REST API, quyền Đọc/Ghi.
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    loading={busyAction === 'save-wc'}
-                    disabled={isBusy && busyAction !== 'save-wc'}
-                    onClick={() => void handleSaveWooCommerce()}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Kiểm tra &amp; Lưu WooCommerce
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <p className="text-[11px] text-muted-foreground">
-                Sau khi tạo website, bạn có thể mở lại phần cấu hình để kết nối WooCommerce REST API v3 (Consumer Key &amp; Consumer Secret, quyền Đọc/Ghi).
-              </p>
-            )}
-          </section>
-
-          {/* Brand Profile & Guardrails */}
-          <section className="space-y-4 border-t border-border pt-5">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-              <span>Brand Profile &amp; Guardrails</span>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="brand-name">Tên thương hiệu</Label>
-                <Input
-                  id="brand-name"
-                  placeholder="VD: iHome Store"
-                  value={form.brandName}
-                  onChange={(e) => updateField('brandName', e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="brand-domain">Domain chính</Label>
-                <Input
-                  id="brand-domain"
-                  className="font-mono"
-                  placeholder="example.com"
-                  value={form.domain}
-                  onChange={(e) => updateField('domain', e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="brand-desc">Mô tả doanh nghiệp / ngành hàng</Label>
-              <Textarea
-                id="brand-desc"
-                rows={2}
-                placeholder="VD: Robot hút bụi lau nhà, thiết bị gia dụng thông minh chính hãng..."
-                value={form.businessDescription}
-                onChange={(e) => updateField('businessDescription', e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label>Loại nội dung được phép tối ưu</Label>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {POST_TYPE_OPTIONS.map((option) => {
-                  const checked = form.enabledPostTypes.includes(option.value)
-                  return (
-                    <label
-                      key={option.value}
-                      className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-card p-2.5 text-xs hover:bg-muted/40"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => togglePostType(option.value, e.target.checked)}
-                        className="mt-0.5 h-4 w-4 accent-[#72a440]"
-                      />
-                      <div className="min-w-0">
-                        <p className="font-medium text-foreground">{option.label}</p>
-                        <p className="text-[11px] text-muted-foreground">{option.hint}</p>
-                      </div>
-                    </label>
-                  )
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="brand-hotlines">Hotline được phép (phân cách dấu phẩy)</Label>
-                <Input
-                  id="brand-hotlines"
-                  className="font-mono"
-                  placeholder="0905663883, 0909123456"
-                  value={form.allowedHotlinesText}
-                  onChange={(e) => updateField('allowedHotlinesText', e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="brand-excluded">URL prefix loại trừ (phân cách dấu phẩy)</Label>
-                <Input
-                  id="brand-excluded"
-                  className="font-mono"
-                  placeholder="/cart, /checkout, /tai-khoan"
-                  value={form.excludedUrlPrefixesText}
-                  onChange={(e) => updateField('excludedUrlPrefixesText', e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="brand-slug-prefix">Tiền tố slug bài viết AI</Label>
-                <Input
-                  id="brand-slug-prefix"
-                  className="font-mono"
-                  placeholder="ihome"
-                  value={form.slugPrefix}
-                  onChange={(e) => updateField('slugPrefix', e.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="brand-mcp-ns">MCP Namespace</Label>
-                <Input
-                  id="brand-mcp-ns"
-                  className="font-mono"
-                  placeholder="ihome"
-                  value={form.mcpNamespace}
-                  onChange={(e) => updateField('mcpNamespace', e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="brand-notes">Ghi chú prompt AI bổ sung (tùy chọn)</Label>
-              <Textarea
-                id="brand-notes"
-                rows={2}
-                placeholder="VD: Nhấn mạnh bảo hành 24 tháng, giao hàng toàn quốc..."
-                value={form.customPromptNotes}
-                onChange={(e) => updateField('customPromptNotes', e.target.value)}
-              />
-            </div>
-          </section>
+          <SiteBrandProfileFields
+            form={form}
+            updateField={updateField}
+            togglePostType={togglePostType}
+          />
         </form>
       </SheetBody>
 

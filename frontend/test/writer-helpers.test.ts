@@ -173,6 +173,20 @@ describe('sanitizePreviewHtml', () => {
     assert.ok(!result.toLowerCase().includes('javascript:'))
     assert.ok(!result.toLowerCase().includes('alert('))
   })
+
+  it('preserves safe #anchor TOC hrefs and safe heading id attributes while stripping unsafe ids', () => {
+    const tocHtml = [
+      '<h2>Nội dung chính</h2><ul><li><a href="#tong-quan-san-pham">Tổng quan</a></li><li><a href="#javascript:evil">Bad Anchor</a></li></ul>',
+      '<h2 id="tong-quan-san-pham" onclick="evil()">Tổng quan sản phẩm</h2>',
+      '<h3 id="bad id spaces">Mục con</h3>',
+    ].join('')
+
+    const result = sanitizePreviewHtml(tocHtml)
+    assert.ok(result.includes('<a href="#tong-quan-san-pham">Tổng quan</a>'))
+    assert.ok(result.includes('<a>Bad Anchor</a>'))
+    assert.ok(result.includes('<h2 id="tong-quan-san-pham">Tổng quan sản phẩm</h2>'))
+    assert.ok(result.includes('<h3>Mục con</h3>'))
+  })
 })
 
 describe('parseKeywordLines', () => {

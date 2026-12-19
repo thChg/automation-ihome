@@ -52,6 +52,8 @@ export interface ScrapedProductSource {
   detectedPrice: number | null
 }
 
+export type PriceExtractionSource = 'json-ld' | 'meta' | 'snippet' | 'shopping'
+
 export interface CompetitorPriceItem {
   id: string
   title: string
@@ -59,7 +61,9 @@ export interface CompetitorPriceItem {
   link: string
   price: number
   rawPrice: string
+  regularPrice?: number
   thumbnail?: string
+  extractionSource?: PriceExtractionSource
   included: boolean
   excludedReason?: string
 }

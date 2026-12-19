@@ -1,18 +1,10 @@
 import {
   AlertTriangle,
   Check,
-  ClipboardPaste,
-  ExternalLink,
   Globe,
-  Image as ImageIcon,
   Link2,
-  Plus,
-  Search,
   ShoppingBag,
   Sparkles,
-  Star,
-  Trash2,
-  Upload,
   Wifi,
   WifiOff,
 } from 'lucide-react'
@@ -32,7 +24,6 @@ import type {
   CompetitorPriceScanResult,
   CreateProductDraftInput,
   ProductDraftDetail,
-  ProductSourceImage,
   ProductSpecItem,
   ProductStockStatus,
   ScanCompetitorPricesInput,
@@ -55,17 +46,24 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Switch,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
   Textarea,
 } from '../../components/ui'
+import { formatPriceForInput } from '../../lib/content-helpers'
 import { cn } from '../../lib/utils'
 import { SkillOverrideSelector } from '../skills'
+import {
+  DEFAULT_GALLERY_AUTOPICK,
+  extractOwnDomain,
+  makeLocalId,
+  MAX_UPLOAD_IMAGE_BYTES,
+  readFileAsDataUrl,
+  toPayloadImage,
+  type LocalProductImage,
+  type SpecRow,
+} from './create/create-helpers'
+import { ProductCreateImagesSection } from './create/ProductCreateImagesSection'
+import { ProductCreateSpecsSection } from './create/ProductCreateSpecsSection'
+import { ProductPriceScannerBox } from './create/ProductPriceScannerBox'
 import {
   formatVnd,
   parseSpecsFromText,
@@ -73,10 +71,7 @@ import {
   recalculatePricesFromCompetitors,
   validateProductPricing,
 } from './product-helpers'
-import { PRODUCT_STOCK_STATUS_OPTIONS } from './useProductsPage'
-
-const MAX_UPLOAD_IMAGE_BYTES = 5 * 1024 * 1024
-const DEFAULT_GALLERY_AUTOPICK = 4
+import { PRODUCT_STOCK_STATUS_OPTIONS } from './product-constants'
 
 export interface ProductCreatePanelProps {
   activeSites: SeoSite[]
@@ -91,72 +86,6 @@ export interface ProductCreatePanelProps {
   onScrapeUrl: (url: string) => Promise<ScrapedProductSource | null>
   onScanPrices: (params: ScanCompetitorPricesInput) => Promise<CompetitorPriceScanResult | null>
   onCreateDraft: (input: CreateProductDraftInput) => Promise<ProductDraftDetail | null>
-}
-
-interface SpecRow {
-  id: string
-  name: string
-  value: string
-}
-
-interface LocalProductImage {
-  id: string
-  sourceUrl?: string
-  base64Data?: string
-  contentType?: string
-  previewUrl: string
-  altText: string
-  isFeatured: boolean
-  inGallery: boolean
-}
-
-function makeLocalId(prefix: string, index = 0): string {
-  return `${prefix}-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`
-}
-
-function formatPriceForInput(amount: number | null | undefined): string {
-  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return ''
-  return Math.round(amount)
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, '.')
-}
-
-function extractOwnDomain(site: SeoSite | null): string | undefined {
-  if (!site) return undefined
-  const raw = site.brandProfile.domain?.trim() || site.wpSiteUrl?.trim() || ''
-  if (!raw) return undefined
-  try {
-    const withProto = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
-    return new URL(withProto).hostname.replace(/^www\./i, '')
-  } catch {
-    return raw.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0] || undefined
-  }
-}
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result)
-      } else {
-        reject(new Error('Không thể đọc dữ liệu ảnh.'))
-      }
-    }
-    reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh đã chọn.'))
-    reader.readAsDataURL(file)
-  })
-}
-
-function toPayloadImage(image: LocalProductImage): ProductSourceImage {
-  return {
-    id: image.id,
-    sourceUrl: image.sourceUrl,
-    base64Data: image.base64Data,
-    contentType: image.contentType,
-    altText: image.altText.trim() || undefined,
-    isFeatured: image.isFeatured,
-  }
 }
 
 export function ProductCreatePanel({
@@ -186,6 +115,7 @@ export function ProductCreatePanel({
   const [scanMeta, setScanMeta] = useState<{
     query: string
     ownDomainExcluded: string | null
+    warnings: string[]
   } | null>(null)
   const [regularPriceText, setRegularPriceText] = useState('')
   const [salePriceText, setSalePriceText] = useState('')
@@ -296,14 +226,25 @@ export function ProductCreatePanel({
     }
 
     if (result.images.length > 0) {
-      const nextImages: LocalProductImage[] = result.images.map((img, idx) => ({
-        id: makeLocalId('img', idx),
-        sourceUrl: img.url,
-        previewUrl: img.url,
-        altText: img.alt?.trim() || scrapedTitle || name.trim(),
-        isFeatured: idx === 0,
-        inGallery: idx > 0 && idx <= DEFAULT_GALLERY_AUTOPICK,
-      }))
+      const bareTitleLower = (scrapedTitle || name.trim()).toLowerCase()
+      const seenScrapedAlts = new Set<string>()
+      const nextImages: LocalProductImage[] = result.images.map((img, idx) => {
+        const rawAlt = img.alt?.trim() || ''
+        const lowerAlt = rawAlt.toLowerCase()
+        const isDistinctDescriptiveAlt =
+          rawAlt.length > 0 && lowerAlt !== bareTitleLower && !seenScrapedAlts.has(lowerAlt)
+        if (isDistinctDescriptiveAlt) {
+          seenScrapedAlts.add(lowerAlt)
+        }
+        return {
+          id: makeLocalId('img', idx),
+          sourceUrl: img.url,
+          previewUrl: img.url,
+          altText: isDistinctDescriptiveAlt ? rawAlt : '',
+          isFeatured: idx === 0,
+          inGallery: idx > 0 && idx <= DEFAULT_GALLERY_AUTOPICK,
+        }
+      })
       setImages(nextImages)
     }
 
@@ -336,38 +277,43 @@ export function ProductCreatePanel({
     setScanMeta({
       query: result.query,
       ownDomainExcluded: result.ownDomainExcluded,
+      warnings: result.warnings ?? [],
     })
+    setFormError('')
+  }
 
-    const recalc = recalculatePricesFromCompetitors(
-      result.items,
-      referencePrice ?? parsedRegularPrice,
-    )
-    const suggestedRegular = result.suggestedRegularPrice ?? recalc.suggestedRegularPrice
-    const suggestedSale = result.suggestedSalePrice ?? recalc.suggestedSalePrice
+  function handleApplySuggestedPrices() {
+    if (competitorSummary.suggestedRegularPrice != null) {
+      setRegularPriceText(formatPriceForInput(competitorSummary.suggestedRegularPrice))
+    }
+    if (competitorSummary.suggestedSalePrice != null) {
+      setSalePriceText(formatPriceForInput(competitorSummary.suggestedSalePrice))
+    }
+    setFormError('')
+    toast.success('Đã áp dụng khoảng giá gợi ý từ các trang đã chọn.')
+  }
 
-    if (suggestedRegular != null) {
-      setRegularPriceText(formatPriceForInput(suggestedRegular))
+  function handlePickCompetitorPrice(item: CompetitorPriceItem, target: 'sale' | 'regular') {
+    if (target === 'regular') {
+      const valueToUse = item.regularPrice && item.regularPrice > item.price ? item.regularPrice : item.price
+      setRegularPriceText(formatPriceForInput(valueToUse))
+      toast.success(`Đã chọn giá gốc ${formatVnd(valueToUse)} từ ${item.source}`)
+    } else {
+      setSalePriceText(formatPriceForInput(item.price))
+      if (parsedRegularPrice == null && item.regularPrice && item.regularPrice >= item.price) {
+        setRegularPriceText(formatPriceForInput(item.regularPrice))
+      }
+      toast.success(`Đã chọn giá bán ${formatVnd(item.price)} từ ${item.source}`)
     }
-    if (suggestedSale != null) {
-      setSalePriceText(formatPriceForInput(suggestedSale))
-    }
+    setFormError('')
   }
 
   function handleToggleCompetitor(itemId: string) {
-    const nextItems = competitorItems.map((item) =>
-      item.id === itemId ? { ...item, included: !item.included } : item,
+    setCompetitorItems((current) =>
+      current.map((item) =>
+        item.id === itemId ? { ...item, included: !item.included } : item,
+      ),
     )
-    setCompetitorItems(nextItems)
-
-    const recalc = recalculatePricesFromCompetitors(nextItems, referencePrice)
-    setSalePriceText(
-      recalc.suggestedSalePrice != null ? formatPriceForInput(recalc.suggestedSalePrice) : '',
-    )
-    if (recalc.suggestedRegularPrice != null) {
-      setRegularPriceText(formatPriceForInput(recalc.suggestedRegularPrice))
-    } else if (referencePrice != null) {
-      setRegularPriceText(formatPriceForInput(referencePrice))
-    }
   }
 
   function handleAddSpecRow() {
@@ -849,452 +795,66 @@ export function ProductCreatePanel({
             </div>
           </section>
 
-          {/* Bước 2 — Quét giá đối thủ Google Shopping & Định giá */}
-          <section className="space-y-3 rounded-lg border border-border bg-card p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-foreground">
-                Bước 2 · Quét giá đối thủ Google Shopping &amp; Định giá
-              </h3>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                loading={scanningPrices}
-                disabled={busy || !name.trim()}
-                onClick={() => void handleScanPricesClick()}
-                className="h-7 px-2.5 text-xs"
-              >
-                <Search className="h-3.5 w-3.5" />
-                Quét giá Google Shopping
-              </Button>
-            </div>
-
-            {competitorItems.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span>
-                      Thấp nhất:{' '}
-                      <strong className="font-mono text-primary">
-                        {formatVnd(competitorSummary.lowestValidPrice)}
-                      </strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      Cao nhất:{' '}
-                      <strong className="font-mono">
-                        {formatVnd(competitorSummary.highestValidPrice)}
-                      </strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      Đã chọn{' '}
-                      <strong>
-                        {competitorSummary.includedCount}/{competitorItems.length}
-                      </strong>{' '}
-                      shop
-                    </span>
-                  </div>
-                  {scanMeta?.ownDomainExcluded && (
-                    <Badge variant="secondary" className="text-[10px]">
-                      Đã tự loại: {scanMeta.ownDomainExcluded}
-                    </Badge>
-                  )}
-                </div>
-
-                <div className="max-h-60 overflow-auto rounded-md border border-border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className="w-9 text-center">Chọn</TableHead>
-                        <TableHead className="min-w-[100px]">Shop</TableHead>
-                        <TableHead className="min-w-[160px]">Tên sản phẩm</TableHead>
-                        <TableHead className="text-right">Giá</TableHead>
-                        <TableHead className="min-w-[110px]">Trạng thái</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {competitorItems.map((item) => (
-                        <TableRow
-                          key={item.id}
-                          className={cn(!item.included && 'opacity-60')}
-                        >
-                          <TableCell className="text-center">
-                            <input
-                              type="checkbox"
-                              checked={item.included}
-                              disabled={creating}
-                              aria-label={`Chọn giá từ ${item.source}`}
-                              onChange={() => handleToggleCompetitor(item.id)}
-                              className="h-4 w-4 accent-primary cursor-pointer"
-                            />
-                          </TableCell>
-                          <TableCell className="text-xs font-medium">{item.source}</TableCell>
-                          <TableCell className="text-xs">
-                            <div className="flex items-start gap-1">
-                              <span className="line-clamp-2">{item.title}</span>
-                              {item.link && (
-                                <a
-                                  href={item.link}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title="Mở trang đối thủ"
-                                  className="mt-0.5 shrink-0 text-muted-foreground hover:text-primary"
-                                >
-                                  <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap text-right font-mono text-xs font-medium">
-                            {formatVnd(item.price)}
-                          </TableCell>
-                          <TableCell>
-                            {item.excludedReason ? (
-                              <Badge variant="warning" className="text-[10px]">
-                                {item.excludedReason}
-                              </Badge>
-                            ) : item.included ? (
-                              <Badge variant="success" className="text-[10px]">
-                                Hợp lệ
-                              </Badge>
-                            ) : (
-                              <Badge variant="secondary" className="text-[10px]">
-                                Đã bỏ chọn
-                              </Badge>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor="product-regular-price" className="text-xs">
-                  Giá gốc / Niêm yết (VNĐ)
-                </Label>
-                <Input
-                  id="product-regular-price"
-                  inputMode="numeric"
-                  value={regularPriceText}
-                  disabled={creating}
-                  onChange={(event) => {
-                    setRegularPriceText(event.target.value)
-                    if (formError) setFormError('')
-                  }}
-                  placeholder="VD: 19.990.000"
-                  className="font-mono text-xs"
-                />
-                {parsedRegularPrice != null && (
-                  <p className="font-mono text-[11px] text-muted-foreground">
-                    {formatVnd(parsedRegularPrice)}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <Label htmlFor="product-sale-price" className="text-xs">
-                  Giá bán / Khuyến mãi (VNĐ)
-                </Label>
-                <Input
-                  id="product-sale-price"
-                  inputMode="numeric"
-                  value={salePriceText}
-                  disabled={creating}
-                  onChange={(event) => {
-                    setSalePriceText(event.target.value)
-                    if (formError) setFormError('')
-                  }}
-                  placeholder="VD: 16.490.000"
-                  className="font-mono text-xs"
-                />
-                {parsedSalePrice != null && (
-                  <p className="font-mono text-[11px] text-primary">
-                    {formatVnd(parsedSalePrice)}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {pricingError && (
-              <p className="text-xs text-destructive">{pricingError}</p>
-            )}
-          </section>
+          {/* Bước 2 — Quét giá thị trường & Định giá */}
+          <ProductPriceScannerBox
+            selectedSite={selectedSite}
+            productName={name}
+            busy={busy}
+            creating={creating}
+            scanningPrices={scanningPrices}
+            scanMeta={scanMeta}
+            competitorItems={competitorItems}
+            competitorSummary={competitorSummary}
+            regularPriceText={regularPriceText}
+            salePriceText={salePriceText}
+            parsedRegularPrice={parsedRegularPrice}
+            parsedSalePrice={parsedSalePrice}
+            pricingError={pricingError}
+            onScanPrices={() => void handleScanPricesClick()}
+            onApplySuggestedPrices={handleApplySuggestedPrices}
+            onToggleCompetitor={handleToggleCompetitor}
+            onPickCompetitorPrice={handlePickCompetitorPrice}
+            onRegularPriceChange={(value) => {
+              setRegularPriceText(value)
+              if (formError) setFormError('')
+            }}
+            onSalePriceChange={(value) => {
+              setSalePriceText(value)
+              if (formError) setFormError('')
+            }}
+          />
 
           {/* Bước 3 — Thông số kỹ thuật */}
-          <section className="space-y-2.5 rounded-lg border border-border bg-card p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-foreground">
-                Bước 3 · Thông số kỹ thuật ({specs.length})
-              </h3>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={creating}
-                  onClick={() => setPasteSpecsOpen((open) => !open)}
-                  className="h-7 px-2 text-[11px]"
-                >
-                  <ClipboardPaste className="h-3 w-3" />
-                  Dán danh sách nhanh
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={creating}
-                  onClick={handleAddSpecRow}
-                  className="h-7 px-2 text-[11px]"
-                >
-                  <Plus className="h-3 w-3" />
-                  Thêm thông số
-                </Button>
-              </div>
-            </div>
-
-            {pasteSpecsOpen && (
-              <div className="space-y-2 rounded-md border border-dashed border-border bg-muted/25 p-2.5">
-                <Textarea
-                  rows={3}
-                  value={pasteSpecsText}
-                  disabled={creating}
-                  onChange={(event) => setPasteSpecsText(event.target.value)}
-                  placeholder={'Mỗi dòng 1 thông số (dạng "Tên: Giá trị" hoặc copy từ bảng Excel):\nLực hút: 10.000 Pa\nDung lượng pin: 5.200 mAh'}
-                  className="text-xs"
-                />
-                <div className="flex justify-end gap-1.5">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setPasteSpecsOpen(false)}
-                    className="h-7 text-xs"
-                  >
-                    Đóng
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={!pasteSpecsText.trim()}
-                    onClick={handleApplyPastedSpecs}
-                    className="h-7 text-xs"
-                  >
-                    Thêm vào bảng
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {specs.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                Chưa có thông số kỹ thuật. Bạn có thể lấy từ URL hãng, bấm "Thêm thông số" hoặc
-                "Dán danh sách nhanh".
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {specs.map((row) => (
-                  <div key={row.id} className="flex items-center gap-1.5">
-                    <Input
-                      value={row.name}
-                      disabled={creating}
-                      onChange={(event) => handleUpdateSpecRow(row.id, 'name', event.target.value)}
-                      placeholder="Tên thông số"
-                      className="h-8 text-xs"
-                    />
-                    <Input
-                      value={row.value}
-                      disabled={creating}
-                      onChange={(event) => handleUpdateSpecRow(row.id, 'value', event.target.value)}
-                      placeholder="Giá trị"
-                      className="h-8 text-xs"
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={creating}
-                      aria-label="Xóa thông số"
-                      onClick={() => handleRemoveSpecRow(row.id)}
-                      className="shrink-0 text-muted-foreground hover:text-destructive"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          <ProductCreateSpecsSection
+            specs={specs}
+            creating={creating}
+            pasteSpecsOpen={pasteSpecsOpen}
+            pasteSpecsText={pasteSpecsText}
+            onTogglePasteOpen={() => setPasteSpecsOpen((open) => !open)}
+            onPasteTextChange={setPasteSpecsText}
+            onApplyPastedSpecs={handleApplyPastedSpecs}
+            onAddSpecRow={handleAddSpecRow}
+            onUpdateSpecRow={handleUpdateSpecRow}
+            onRemoveSpecRow={handleRemoveSpecRow}
+          />
 
           {/* Bước 4 — Hình ảnh sản phẩm SEO */}
-          <section className="space-y-3 rounded-lg border border-border bg-card p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-foreground">
-                  Bước 4 · Hình ảnh sản phẩm SEO
-                </h3>
-                <Badge variant="secondary" className="text-[10px]">
-                  Đã chọn {selectedImageCount}/{images.length}
-                </Badge>
-              </div>
-              <div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  className="hidden"
-                  onChange={(event) => void handleUploadImageFiles(event)}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={creating}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="h-7 px-2.5 text-[11px]"
-                >
-                  <Upload className="h-3 w-3" />
-                  Tải ảnh từ máy (≤ 5MB)
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                value={newImageUrl}
-                disabled={creating}
-                onChange={(event) => setNewImageUrl(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    handleAddImageUrl()
-                  }
-                }}
-                placeholder="Dán URL hình ảnh (https://...)"
-                className="h-8 flex-1 font-mono text-xs"
-              />
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={creating || !newImageUrl.trim()}
-                onClick={handleAddImageUrl}
-                className="h-8 shrink-0 text-xs"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Thêm ảnh URL
-              </Button>
-            </div>
-
-            {images.length === 0 ? (
-              <div className="flex items-center gap-2 rounded-md border border-dashed border-border bg-muted/20 px-3 py-3 text-xs text-muted-foreground">
-                <ImageIcon className="h-4 w-4 shrink-0" />
-                <span>
-                  Chưa có ảnh sản phẩm. Lấy từ URL hãng, thêm URL ảnh hoặc tải trực tiếp từ máy.
-                </span>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {images.map((img) => {
-                  const isChosen = img.isFeatured || img.inGallery
-                  return (
-                    <div
-                      key={img.id}
-                      className={cn(
-                        'flex flex-col gap-2 rounded-lg border p-2 transition-colors',
-                        img.isFeatured
-                          ? 'border-primary bg-primary/5'
-                          : img.inGallery
-                            ? 'border-primary/40 bg-card'
-                            : 'border-border bg-muted/20 opacity-75',
-                      )}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <img
-                          src={img.previewUrl}
-                          alt={img.altText || 'Ảnh sản phẩm'}
-                          className="h-16 w-16 shrink-0 rounded-md border border-border bg-background object-cover"
-                          loading="lazy"
-                        />
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <div className="flex items-center justify-between gap-1">
-                            <button
-                              type="button"
-                              disabled={creating}
-                              onClick={() => handleSetFeaturedImage(img.id)}
-                              className={cn(
-                                'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
-                                img.isFeatured
-                                  ? 'bg-primary text-primary-foreground'
-                                  : 'bg-muted text-muted-foreground hover:text-foreground',
-                              )}
-                            >
-                              <Star className="h-3 w-3" />
-                              Ảnh đại diện
-                            </button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              disabled={creating}
-                              aria-label="Xóa ảnh"
-                              onClick={() => handleRemoveImage(img.id)}
-                              className="h-6 w-6 text-muted-foreground hover:text-destructive"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </Button>
-                          </div>
-
-                          <label className="inline-flex items-center gap-1.5 text-[11px] text-foreground cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={img.inGallery}
-                              disabled={creating}
-                              onChange={() => handleToggleGalleryImage(img.id)}
-                              className="h-3.5 w-3.5 accent-primary cursor-pointer"
-                            />
-                            <span>Đưa vào Gallery</span>
-                          </label>
-                        </div>
-                      </div>
-
-                      {isChosen && (
-                        <Input
-                          value={img.altText}
-                          disabled={creating}
-                          onChange={(event) => handleUpdateImageAlt(img.id, event.target.value)}
-                          placeholder="Thẻ ALT tiếng Việt chuẩn SEO..."
-                          className="h-7 text-[11px]"
-                        />
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/25 px-3 py-2">
-              <div className="space-y-0.5">
-                <Label htmlFor="product-inline-images-switch" className="text-xs font-medium">
-                  Tự động chèn ảnh vào giữa các mục H2 khi đăng
-                </Label>
-                <p className="text-[11px] text-muted-foreground">
-                  Hệ thống sẽ tải ảnh lên WordPress Media và xen kẽ vào mô tả chi tiết chuẩn SEO.
-                </p>
-              </div>
-              <Switch
-                id="product-inline-images-switch"
-                checked={insertInlineImages}
-                disabled={creating}
-                onCheckedChange={setInsertInlineImages}
-              />
-            </div>
-          </section>
+          <ProductCreateImagesSection
+            images={images}
+            selectedImageCount={selectedImageCount}
+            newImageUrl={newImageUrl}
+            insertInlineImages={insertInlineImages}
+            creating={creating}
+            fileInputRef={fileInputRef}
+            onNewImageUrlChange={setNewImageUrl}
+            onAddImageUrl={handleAddImageUrl}
+            onUploadImageFiles={(event) => void handleUploadImageFiles(event)}
+            onSetFeaturedImage={handleSetFeaturedImage}
+            onToggleGalleryImage={handleToggleGalleryImage}
+            onUpdateImageAlt={handleUpdateImageAlt}
+            onRemoveImage={handleRemoveImage}
+            onInsertInlineImagesChange={setInsertInlineImages}
+          />
 
           {/* Bước 5 — Chọn AI Skills */}
           <SkillOverrideSelector

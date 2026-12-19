@@ -9,7 +9,7 @@ export type SeoDraftStatus =
   | 'PUBLISHED'
   | 'FAILED'
 
-export type WriterPublicationMode = 'DRAFT' | 'PUBLISH'
+export type WriterPublicationMode = 'DRAFT' | 'PUBLISH' | 'FUTURE'
 
 export interface InternalLinkItem {
   label: string
@@ -45,6 +45,46 @@ export interface GeneratedArticle {
   faq?: GeneratedArticleFaqItem[]
 }
 
+export interface ArticleInlineImageItem {
+  mediaId: number
+  url: string
+  alt: string
+  caption: string
+  heading: string
+}
+
+export interface WordPressMediaCandidate {
+  id: number
+  url: string
+  title: string
+  altText: string
+  caption: string
+  filename: string
+  width: number | null
+  height: number | null
+}
+
+export interface SuggestedTopicItem {
+  keyword: string
+  title: string
+  brief: string
+  intent: string
+  reasonNotDuplicate: string
+}
+
+export interface SuggestTopicsPayload {
+  siteId: number
+  keyword: string
+  count?: number
+  language?: string
+}
+
+export interface SuggestTopicsResponse {
+  topics: SuggestedTopicItem[]
+  checkedExistingCount: number
+  warnings: string[]
+}
+
 export interface SeoDraftListItem {
   id: number
   siteId: number
@@ -68,7 +108,10 @@ export interface SeoDraftListItem {
   tokenUsage: AiTokenUsage | null
   wpPostId: number | null
   wpUrl: string | null
-  wpStatus: 'draft' | 'publish' | null
+  wpStatus: 'draft' | 'publish' | 'future' | null
+  featuredMediaId: number | null
+  featuredMediaUrl: string | null
+  mediaItems: ArticleInlineImageItem[]
   workflowInstanceId: string | null
   createdBy: number | null
   createdAt: string
@@ -87,9 +130,15 @@ export interface ListDraftsParams {
   limit?: number
 }
 
+export interface CreateDraftItemPayload {
+  keyword: string
+  brief?: string
+}
+
 export interface CreateDraftsPayload {
   siteId: number
-  keywords: string[]
+  keywords?: string[]
+  items?: CreateDraftItemPayload[]
   brief?: string
   language?: string
   writingStyle?: string
@@ -113,6 +162,8 @@ export interface UpdateDraftPayload {
   slug?: string
   metaDescription?: string
   renderedHtml?: string
+  featuredMediaId?: number | null
+  featuredMediaUrl?: string | null
 }
 
 export interface RegenerateDraftPayload {
@@ -126,6 +177,7 @@ export interface RegenerateDraftPayload {
 
 export interface PublishDraftPayload {
   publicationMode?: WriterPublicationMode
+  scheduledAt?: string
 }
 
 export interface DeleteDraftResponse {
@@ -144,6 +196,15 @@ function buildDraftsListUrl(params?: ListDraftsParams): string {
 }
 
 export const writerApi = {
+  listMedia: (siteId: number, query = '') => {
+    const params = new URLSearchParams({ siteId: String(siteId) })
+    if (query.trim()) params.set('q', query.trim())
+    return apiClient.get<{ items: WordPressMediaCandidate[] }>(
+      `/automation/writer/media?${params.toString()}`,
+    )
+  },
+  suggestTopics: (payload: SuggestTopicsPayload) =>
+    apiClient.post<SuggestTopicsResponse>('/automation/writer/suggest-topics', payload),
   listDrafts: (params?: ListDraftsParams) =>
     apiClient.get<SeoDraftListItem[]>(buildDraftsListUrl(params)),
   getDraft: (id: number) =>

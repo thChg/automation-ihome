@@ -17,14 +17,14 @@ export function PageHeader({ eyebrow, title, description, actions, className }: 
         className,
       )}
     >
-      <div className="min-w-0 space-y-1">
+      <div className="min-w-0 flex-1 space-y-1">
         {eyebrow && (
-          <p className="text-xs font-semibold uppercase tracking-wider text-primary">{eyebrow}</p>
+          <p className="truncate text-xs font-semibold uppercase tracking-wider text-primary">{eyebrow}</p>
         )}
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
         {description && <p className="text-sm text-muted-foreground">{description}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 lg:shrink-0">{actions}</div>}
     </header>
   )
 }

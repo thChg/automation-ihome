@@ -43,6 +43,7 @@ export interface SeoBrandProfile {
   allowedHotlines: string[]
   enabledPostTypes: SeoPostType[]
   excludedUrlPrefixes: string[]
+  competitorDomains?: string[]
   slugPrefix: string
   mcpNamespace: string
   customPromptNotes?: string

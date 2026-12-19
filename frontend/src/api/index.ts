@@ -44,6 +44,8 @@ export type {
 export { writerApi } from './writer.api'
 export type {
   AiTokenUsage,
+  ArticleInlineImageItem,
+  CreateDraftItemPayload,
   CreateDraftsPayload,
   CreateDraftsResponse,
   DeleteDraftResponse,
@@ -57,7 +59,11 @@ export type {
   SeoDraftDetail,
   SeoDraftListItem,
   SeoDraftStatus,
+  SuggestTopicsPayload,
+  SuggestTopicsResponse,
+  SuggestedTopicItem,
   UpdateDraftPayload,
+  WordPressMediaCandidate,
   WriterPublicationMode,
 } from './writer.api'
 export { seoApi } from './seo.api'

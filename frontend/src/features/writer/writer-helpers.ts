@@ -120,13 +120,16 @@ const ALLOWED_HTML_TAGS = new Set([
   'th',
   'td',
   'blockquote',
+  'figure',
+  'figcaption',
+  'img',
   'br',
   'hr',
   'code',
   'pre',
 ])
 
-const VOID_HTML_TAGS = new Set(['br', 'hr'])
+const VOID_HTML_TAGS = new Set(['br', 'hr', 'img'])
 const DROP_TO_EOF_TAGS = new Set(['script', 'style'])
 const DROP_BLOCK_IF_CLOSED_TAGS = new Set([
   'iframe',
@@ -197,6 +200,10 @@ function sanitizeHref(rawValue: string): string | null {
   const decoded = decodeHtmlEntities(rawValue).trim()
   if (!decoded || hasControlChar(decoded)) return null
 
+  if (/^#[a-zA-Z0-9_-]{1,120}$/.test(decoded)) {
+    return decoded
+  }
+
   const normalizedForScheme = decoded.replace(/\s+/g, '')
   if (/^\/(?![/\\])/.test(decoded)) {
     return decoded
@@ -260,6 +267,32 @@ function serializeSanitizedAttributes(tag: string, rawAttrs: string): string {
   const parsed = parseAttributes(rawAttrs)
   if (parsed.length === 0) return ''
 
+  if (tag === 'img') {
+    let src: string | null = null
+    let alt = ''
+    let loading: string | null = null
+
+    for (const attr of parsed) {
+      if (attr.name.startsWith('on')) continue
+      if (attr.name === 'src') {
+        const candidate = sanitizeHref(attr.value)
+        if (candidate && /^https?:\/\//i.test(candidate)) {
+          src = candidate
+        }
+      } else if (attr.name === 'alt') {
+        alt = decodeHtmlEntities(attr.value).trim()
+      } else if (attr.name === 'loading') {
+        const norm = attr.value.trim().toLowerCase()
+        if (norm === 'lazy' || norm === 'eager') loading = norm
+      }
+    }
+
+    if (!src) return ''
+    const parts: string[] = [`src="${escapeAttrValue(src)}"`, `alt="${escapeAttrValue(alt)}"`]
+    if (loading) parts.push(`loading="${loading}"`)
+    return ` ${parts.join(' ')}`
+  }
+
   if (tag === 'a') {
     let href: string | null = null
     let title: string | null = null
@@ -299,6 +332,18 @@ function serializeSanitizedAttributes(tag: string, rawAttrs: string): string {
     if (target !== null) parts.push(`target="${target}"`)
     if (relTokens.length > 0) parts.push(`rel="${relTokens.join(' ')}"`)
     return parts.length > 0 ? ` ${parts.join(' ')}` : ''
+  }
+
+  if (tag === 'h2' || tag === 'h3' || tag === 'h4') {
+    for (const attr of parsed) {
+      if (attr.name === 'id') {
+        const cleanId = decodeHtmlEntities(attr.value).trim()
+        if (/^[a-zA-Z0-9_-]{1,120}$/.test(cleanId)) {
+          return ` id="${escapeAttrValue(cleanId)}"`
+        }
+      }
+    }
+    return ''
   }
 
   if (tag === 'th' || tag === 'td') {
@@ -428,7 +473,13 @@ export function sanitizePreviewHtml(rawHtml: string): string {
     }
 
     if (VOID_HTML_TAGS.has(tag)) {
-      out += `<${tag}>`
+      if (tag === 'img') {
+        const rawAttrs = source.slice(nameEnd, tagClose).replace(/\/\s*$/, '')
+        const safeAttrs = serializeSanitizedAttributes(tag, rawAttrs)
+        if (safeAttrs) out += `<img${safeAttrs}>`
+      } else {
+        out += `<${tag}>`
+      }
       i = afterTag
       continue
     }

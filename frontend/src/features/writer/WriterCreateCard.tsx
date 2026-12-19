@@ -2,6 +2,7 @@ import {
   ChevronDown,
   ChevronUp,
   Globe,
+  Lightbulb,
   Link2,
   List,
   Plus,
@@ -15,6 +16,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import type {
   AiSkillRecord,
+  CreateDraftItemPayload,
   CreateDraftsPayload,
   CreateDraftsResponse,
   InternalLinkItem,
@@ -45,6 +47,7 @@ import {
   WRITING_STYLE_OPTIONS,
 } from './useWriterPage'
 import { DEFAULT_MAX_KEYWORDS, parseKeywordLines } from './writer-helpers'
+import { WriterTopicSuggestionsDialog } from './WriterTopicSuggestionsDialog'
 
 interface WriterCreateCardProps {
   activeSites: SeoSite[]
@@ -81,6 +84,7 @@ export function WriterCreateCard({
 
   const [skillOverride, setSkillOverride] = useState<SkillOverride>({ mode: 'DEFAULT' })
   const [formError, setFormError] = useState('')
+  const [suggestDialogOpen, setSuggestDialogOpen] = useState(false)
 
   const effectiveSiteId = useMemo(() => {
     if (chosenSiteId !== null && activeSites.some((site) => site.id === chosenSiteId)) {
@@ -176,6 +180,30 @@ export function WriterCreateCard({
     const res = await onCreateDrafts({
       siteId: effectiveSiteId,
       keywords: activeKeywords,
+      brief: brief.trim() || undefined,
+      language: effectiveLanguage,
+      writingStyle,
+      articleLength,
+      internalLinks: cleanedLinks.length > 0 ? cleanedLinks : undefined,
+      skillOverride,
+    })
+
+    if (res) {
+      setSingleKeyword('')
+      setBatchKeywords('')
+      setFormError('')
+    }
+  }
+
+  async function handleSubmitSuggestedTopics(items: CreateDraftItemPayload[]) {
+    if (!effectiveSiteId || items.length === 0) return
+    const cleanedLinks: InternalLinkItem[] = internalLinks
+      .map((row) => ({ label: row.label.trim() || row.url.trim(), url: row.url.trim() }))
+      .filter((row) => row.url.length > 0)
+
+    const res = await onCreateDrafts({
+      siteId: effectiveSiteId,
+      items,
       brief: brief.trim() || undefined,
       language: effectiveLanguage,
       writingStyle,
@@ -305,16 +333,29 @@ export function WriterCreateCard({
             </div>
 
             {!batchMode ? (
-              <Input
-                id="writer-keyword-input"
-                value={singleKeyword}
-                disabled={creating}
-                onChange={(event) => {
-                  setSingleKeyword(event.target.value)
-                  if (formError) setFormError('')
-                }}
-                placeholder="Ví dụ: robot hút bụi lau nhà tốt nhất cho chung cư"
-              />
+              <div className="space-y-2">
+                <Input
+                  id="writer-keyword-input"
+                  value={singleKeyword}
+                  disabled={creating}
+                  onChange={(event) => {
+                    setSingleKeyword(event.target.value)
+                    if (formError) setFormError('')
+                  }}
+                  placeholder="Ví dụ: robot hút bụi lau nhà tốt nhất cho chung cư"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={creating || !effectiveSiteId}
+                  onClick={() => setSuggestDialogOpen(true)}
+                  className="w-full text-xs"
+                >
+                  <Lightbulb className="h-3.5 w-3.5 text-primary" />
+                  Gợi ý 5–10 chủ đề mới (không trùng bài cũ)
+                </Button>
+              </div>
             ) : (
               <div className="space-y-1">
                 <Textarea
@@ -533,6 +574,17 @@ export function WriterCreateCard({
           </Button>
         </form>
       </CardContent>
+
+      <WriterTopicSuggestionsDialog
+        open={suggestDialogOpen}
+        onOpenChange={setSuggestDialogOpen}
+        siteId={effectiveSiteId}
+        siteName={selectedSite?.name || ''}
+        language={effectiveLanguage}
+        initialKeyword={singleKeyword.trim()}
+        creating={creating}
+        onSubmitSelected={handleSubmitSuggestedTopics}
+      />
     </Card>
   )
 }
