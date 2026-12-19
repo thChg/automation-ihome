@@ -1,9 +1,9 @@
 import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import type { AppEnv } from '../auth'
-import { parseId } from '../db'
-import { readJson } from '../http'
-import type { JsonRecord } from '../types'
+import type { AppEnv } from '../lib/auth'
+import { parseId } from '../lib/db'
+import { readJson } from '../lib/http'
+import type { JsonRecord } from '../lib/types'
 import { scrapeProductSourceUrl } from './scraper'
 import {
   createProductDraft,

@@ -1,9 +1,11 @@
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../src/api'
-import { createSessionToken, SESSION_COOKIE } from '../src/auth'
+import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth'
 import {
   assertSafeExternalUrl,
+  discoverVerifiedProductLinks,
+  ensureDistinctImageAlts,
   fetchSafeExternalResponse,
   insertInlineImagesIntoHtml,
   listWooCommerceCategories,
@@ -17,7 +19,7 @@ import {
   saveSiteWooCommerceCredentials,
   updateSeoSite,
 } from '../src/seo/sites'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 function makeEnv(db: D1Database): CloudflareEnv {
@@ -312,7 +314,7 @@ describe('insertInlineImagesIntoHtml', () => {
     ])
 
     expect(result).toContain(
-      '<figure class="wp-block-image"><img src="https://ihomestore.vn/img-1.webp" alt="Ảnh &quot;một&quot; &amp; thiết kế" /></figure>',
+      '<figure class="wp-block-image"><img src="https://ihomestore.vn/img-1.webp" alt="Ảnh &quot;một&quot; &amp; thiết kế" /><figcaption>Ảnh &quot;một&quot; &amp; thiết kế</figcaption></figure>',
     )
     expect(result).toContain(
       '<figure class="wp-block-image"><img src="https://ihomestore.vn/img-2.webp" alt="Ảnh hai lực hút" /></figure>',
@@ -326,6 +328,206 @@ describe('insertInlineImagesIntoHtml', () => {
       { sourceUrl: 'https://ihomestore.vn/img-1.webp', altText: 'Ảnh một' },
     ])
     expect(secondPass).toBe(result)
+  })
+
+  it('skips Rank Math TOC block, utilizes H3 & paragraph slots, and never stacks consecutive <figure> tags back-to-back', () => {
+    const html = [
+      '<p>Đoạn mở đầu giới thiệu robot hút bụi.</p>',
+      '<!-- wp:rank-math/toc-block -->',
+      '<div class="wp-block-rank-math-toc-block" id="rank-math-toc"><h2>Nội dung chính</h2><nav><ul><li><a href="#tong-quan">Tổng quan</a></li></ul></nav></div>',
+      '<!-- /wp:rank-math/toc-block -->',
+      '<h2 id="tong-quan">Tổng quan sản phẩm</h2><p>Đoạn tổng quan 1.</p><p>Đoạn tổng quan 2.</p>',
+      '<h2 id="tinh-nang">5 tính năng thực tế</h2>',
+      '<h3>1. Lực hút 25.000Pa</h3><p>Mô tả lực hút.</p>',
+      '<h3>2. Lau xoay sát cạnh</h3><p>Mô tả lau xoay.</p>',
+      '<h3>3. Tự nâng giẻ trên thảm</h3><p>Mô tả nâng giẻ.</p>',
+      '<h3>4. Trạm OMNI giặt nóng</h3><p>Mô tả trạm OMNI.</p>',
+      '<h2 id="faq">Câu hỏi thường gặp</h2><h3>Máy có ồn không?</h3><p>Độ ồn 64,6 dB.</p>',
+    ].join('\n')
+
+    const images = Array.from({ length: 11 }, (_, idx) => ({
+      sourceUrl: `https://ihomestore.vn/img-${idx + 1}.jpg`,
+      altText: `Mô tả ảnh riêng biệt số ${idx + 1}`,
+    }))
+
+    const result = insertInlineImagesIntoHtml(html, images)
+
+    // Must not inject any image inside TOC block
+    const tocMatch = /<div class="wp-block-rank-math-toc-block"[\s\S]*?<\/div>/i.exec(result)
+    expect(tocMatch?.[0]).toBeTruthy()
+    expect(tocMatch?.[0]).not.toContain('<figure')
+
+    // Must never stack two <figure> blocks back-to-back
+    expect(result).not.toMatch(/<\/figure>\s*<figure\b/i)
+    expect(result).toContain('img-1.jpg')
+    expect(result).toContain('img-7.jpg')
+  })
+})
+
+describe('ensureDistinctImageAlts', () => {
+  it('replaces duplicate bare-title or empty alt texts with distinct Vietnamese ALTs (<= 125 chars) while preserving unique custom ALTs', () => {
+    const duplicated = ensureDistinctImageAlts({
+      images: [
+        { altText: 'DEEBOT T30C Gen 2' },
+        { altText: 'DEEBOT T30C Gen 2' },
+        { altText: '' },
+        { altText: 'DEEBOT T30C Gen 2' },
+        { altText: 'DEEBOT T30C Gen 2' },
+      ],
+      productName: 'Robot hút bụi lau nhà Ecovacs DEEBOT T30C Gen 2',
+      rawInputName: 'DEEBOT T30C Gen 2',
+      focusKeyword: 'DEEBOT T30C Gen 2',
+      aiImageAlts: [
+        'Robot hút bụi lau nhà Ecovacs DEEBOT T30C Gen 2 cùng trạm sạc OMNI',
+        'Hệ thống chống rối ZeroTangle 3.0 trên DEEBOT T30C Gen 2',
+      ],
+      specs: [
+        { name: 'Lực hút tối đa', value: '25.000 Pa' },
+        { name: 'Nhiệt độ nước giặt giẻ', value: '75°C' },
+      ],
+    })
+
+    expect(duplicated).toHaveLength(5)
+    const lowerSet = new Set(duplicated.map((alt) => alt.toLowerCase()))
+    expect(lowerSet.size).toBe(5)
+    for (const alt of duplicated) {
+      expect(alt.length).toBeGreaterThan(10)
+      expect(alt.length).toBeLessThanOrEqual(125)
+    }
+    expect(duplicated[0]).toBe('Robot hút bụi lau nhà Ecovacs DEEBOT T30C Gen 2 cùng trạm sạc OMNI')
+    expect(duplicated[1]).toBe('Hệ thống chống rối ZeroTangle 3.0 trên DEEBOT T30C Gen 2')
+
+    // Custom distinct ALTs must remain untouched
+    const custom = ensureDistinctImageAlts({
+      images: [
+        { altText: 'Ảnh chính Qrevo Curv' },
+        { altText: 'Ảnh phụ Qrevo Curv' },
+      ],
+      productName: 'Roborock Qrevo Curv',
+      rawInputName: 'Roborock Qrevo Curv',
+      focusKeyword: 'Roborock Qrevo Curv',
+    })
+    expect(custom).toEqual(['Ảnh chính Qrevo Curv', 'Ảnh phụ Qrevo Curv'])
+  })
+})
+
+describe('discoverVerifiedProductLinks', () => {
+  it('discovers live WP category, sibling product, and policy/service URLs plus official brand external link without linking to competitor sourceUrl', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/wp-json/wp/v2/product_cat')) {
+        return new Response(
+          JSON.stringify([
+            { id: 145, name: 'Robot hút bụi', link: 'https://ihomestore.vn/robot-hut-bui/' },
+            { id: 268, name: 'Robot hút bụi lau nhà Ecovacs', link: 'https://ihomestore.vn/robot-hut-bui-ecovacs/' },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/wp-json/wc/v3/products?')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 25922859,
+              name: 'Robot Hút Bụi Lau Nhà Ecovacs Deebot T30C Max Omni',
+              permalink: 'https://ihomestore.vn/robot-hut-bui-lau-nha-ecovacs-deebot-t30c-max-omni-chinh-hang/',
+              status: 'publish',
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/wp-json/wp/v2/pages?')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 1596,
+              slug: 'chinh-sach-bao-hanh',
+              title: { rendered: 'Chính sách bảo hành và sửa chữa' },
+              link: 'https://ihomestore.vn/chinh-sach-bao-hanh/',
+            },
+            {
+              id: 509,
+              slug: 'chinh-sach-doi-tra',
+              title: { rendered: 'Chính sách đổi trả' },
+              link: 'https://ihomestore.vn/chinh-sach-doi-tra/',
+            },
+            {
+              id: 1669,
+              slug: 'sua-robot-hut-bui',
+              title: { rendered: 'Sửa Robot Hút Bụi Uy Tín' },
+              link: 'https://ihomestore.vn/sua-robot-hut-bui/',
+            },
+            {
+              id: 25909642,
+              slug: 'he-thong-cua-hang',
+              title: { rendered: 'Hệ Thống Showroom Cửa Hàng iHome Store' },
+              link: 'https://ihomestore.vn/he-thong-cua-hang/',
+            },
+            {
+              id: 3,
+              slug: 'chinh-sach-bao-mat',
+              title: { rendered: 'Chính sách bảo mật' },
+              link: 'https://ihomestore.vn/chinh-sach-bao-mat/',
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('Not found', { status: 404 })
+    })
+
+    const discovered = await discoverVerifiedProductLinks({
+      siteOrigin: 'https://ihomestore.vn',
+      wpCredentials: {
+        siteUrl: 'https://ihomestore.vn',
+        username: 'admin',
+        applicationPassword: 'pw',
+      },
+      wcCredentials: {
+        siteUrl: 'https://ihomestore.vn',
+        consumerKey: 'ck',
+        consumerSecret: 'cs',
+      },
+      productName: 'DEEBOT T30C Gen 2',
+      specs: [{ name: 'Thương hiệu', value: 'Ecovacs' }],
+      categoryIds: [145, 268],
+      sourceUrl: 'https://cellphones.com.vn/robot-hut-bui-ecovacs-deebot-t30c-gen-2.html',
+      competitorDomains: ['cellphones.com.vn'],
+    })
+
+    const internalUrls = discovered.internalLinks.map((item) => item.url)
+    expect(internalUrls).toContain('https://ihomestore.vn/robot-hut-bui-ecovacs/')
+    expect(internalUrls).toContain(
+      'https://ihomestore.vn/robot-hut-bui-lau-nha-ecovacs-deebot-t30c-max-omni-chinh-hang/',
+    )
+    expect(internalUrls).toContain('https://ihomestore.vn/chinh-sach-bao-hanh/')
+    expect(internalUrls).toContain('https://ihomestore.vn/sua-robot-hut-bui/')
+    expect(internalUrls).toContain('https://ihomestore.vn/he-thong-cua-hang/')
+    // Should exclude unrelated legal page like privacy policy
+    expect(internalUrls).not.toContain('https://ihomestore.vn/chinh-sach-bao-mat/')
+
+    // External link must be official Ecovacs homepage, NOT cellphones.com.vn competitor URL
+    expect(discovered.externalLinks).toEqual([
+      { url: 'https://www.ecovacs.com/', label: 'Trang chủ chính thức Ecovacs', kind: 'external' },
+    ])
+  })
+
+  it('degrades gracefully without throwing when WP/WC endpoints fail', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network down'))
+
+    const discovered = await discoverVerifiedProductLinks({
+      siteOrigin: 'https://ihomestore.vn',
+      wpCredentials: null,
+      wcCredentials: null,
+      productName: 'Sản phẩm chưa rõ hãng',
+      specs: [],
+      categoryIds: [1],
+      sourceUrl: '',
+    })
+
+    expect(discovered.internalLinks).toEqual([])
+    expect(discovered.externalLinks).toEqual([])
   })
 })
 
