@@ -9,8 +9,8 @@ import {
   SESSION_COOKIE,
   setSessionCookie,
   verifyPassword,
-} from '../src/auth'
-import { json, parseId, serializeRow, serializeRows } from '../src/db'
+} from '../src/lib/auth'
+import { json, parseId, serializeRow, serializeRows } from '../src/lib/db'
 import {
   decryptCredentials,
   encryptCredentials,
@@ -19,12 +19,12 @@ import {
   integrationCredentials,
   saveIntegration,
   saveRotatedCredentials,
-} from '../src/integrations'
-import { calculateNextExecution } from '../src/schedule'
-import type { CloudflareEnv } from '../src/types'
+} from '../src/integrations/service'
+import { calculateNextExecution } from '../src/lib/schedule'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 import { Hono } from 'hono'
-import type { AppEnv } from '../src/auth'
+import type { AppEnv } from '../src/lib/auth'
 import {
   acquireRunLock,
   expireStaleSeoRuns,

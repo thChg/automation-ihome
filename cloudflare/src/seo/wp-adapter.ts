@@ -1,6 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
-import { integrationCredentials } from '../integrations'
-import type { CloudflareEnv } from '../types'
+import { integrationCredentials } from '../integrations/service'
+import type { CloudflareEnv } from '../lib/types'
 import { hasExistingFaqSection, hasFlatsomeShortcodes, normalizeSeoUrl } from './guardrails'
 import { getSeoSiteById, getSiteWordPressCredentials, resolveSeoSite, type SeoSiteRecord } from './sites'
 import type { SeoPostType, SeoWpSnapshot } from './types'

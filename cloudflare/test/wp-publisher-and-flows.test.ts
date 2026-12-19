@@ -12,9 +12,9 @@ vi.mock('cloudflare:workers', () => ({
 }))
 
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers'
-import type { AppEnv } from '../src/auth'
-import { SeoArticleWorkflow } from '../src/execution'
-import { encryptCredentials } from '../src/integrations'
+import type { AppEnv } from '../src/lib/auth'
+import { SeoArticleWorkflow } from '../src/jobs/execution'
+import { encryptCredentials } from '../src/integrations/service'
 import { analyzeUrlWithAi, buildSeoSystemPrompt } from '../src/seo/ai'
 import { seoRoutes } from '../src/seo/routes'
 import { parseSeoJobConfig, type SeoWpSnapshot } from '../src/seo/types'
@@ -27,7 +27,7 @@ import {
   type GeneratedArticle,
 } from '../src/seo/wp-publisher'
 import { createSkill } from '../src/skills/service'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 afterEach(() => {

@@ -6,6 +6,7 @@ import {
   compileArticleWritingPrompt,
   compileSeoAuditPrompt,
   compileTaskPromptPreview,
+  compileWooProductPrompt,
 } from '../src/skills/compiler'
 import type { SeoBrandProfile } from '../src/seo/sites'
 import type { ResolvedSkillBundle } from '../src/skills/types'
@@ -193,5 +194,45 @@ describe('compile prompts', () => {
     const competitorPreview = compileTaskPromptPreview('COMPETITOR_RESEARCH', SAMPLE_BRAND, emptyBundle)
     expect(competitorPreview.usedFallback).toBe(true)
     expect(competitorPreview.systemPrompt).toContain('iHome Store')
+  })
+
+  it('compileWooProductPrompt enforces productTitle, imageAlts, <a> links, anti-placeholder guard, and anti-AI-hedging rules', () => {
+    const wooBundle: ResolvedSkillBundle = {
+      taskType: 'WOOCOMMERCE_PRODUCT_WRITING',
+      siteId: 1,
+      skills: [{
+        id: 11,
+        slug: 'product-template',
+        name: 'Product Template',
+        description: '',
+        contentMd: 'Chèn [Gợi ý ảnh: ...] và [Internal Link: ...] nếu thiếu thông tin.',
+        scope: 'GLOBAL',
+        siteId: null,
+        isActive: true,
+        sourceFilename: 'product.md',
+        contentChars: 68,
+        estimatedTokens: 20,
+        createdBy: 1,
+        createdAt: '',
+        updatedAt: '',
+        taskBindings: [],
+      }],
+      totalChars: 68,
+      estimatedTokens: 20,
+      exceedsSoftWarning: false,
+      exceedsHardLimit: false,
+      warnings: [],
+    }
+
+    const compiled = compileWooProductPrompt(SAMPLE_BRAND, wooBundle)
+    expect(compiled.usedFallback).toBe(false)
+    expect(compiled.systemPrompt).toContain('productTitle')
+    expect(compiled.systemPrompt).toContain('imageAlts')
+    expect(compiled.systemPrompt).toContain('<a>')
+    expect(compiled.systemPrompt).toMatch(/\[Gợi ý ảnh/i)
+    expect(compiled.systemPrompt).toMatch(/\[Internal Link/i)
+    expect(compiled.systemPrompt).toMatch(/\[Cần bổ sung/i)
+    expect(compiled.systemPrompt).toMatch(/rào đón|phòng thủ/i)
+    expect(compiled.systemPrompt).toContain('LIÊN KẾT ĐÃ XÁC THỰC')
   })
 })

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { encryptCredentials } from '../src/integrations'
+import { encryptCredentials } from '../src/integrations/service'
 import { applyTaskToWordPress, rollbackHistoryRecord, sendZaloRunSummary } from '../src/seo/apply'
 import type { SeoAiProposal, SeoWpSnapshot } from '../src/seo/types'
 import type { WordPressSeoAdapter } from '../src/seo/wp-adapter'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 afterEach(() => {

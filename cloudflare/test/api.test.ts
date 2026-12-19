@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../src/api'
-import { SESSION_COOKIE } from '../src/auth'
-import { encryptCredentials } from '../src/integrations'
-import type { CloudflareEnv } from '../src/types'
+import { SESSION_COOKIE } from '../src/lib/auth'
+import { encryptCredentials } from '../src/integrations/service'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 afterEach(() => {

@@ -11,7 +11,7 @@ vi.mock('cloudflare:workers', () => ({
 
 import { acquireRunLock, executeSeoOptimizationRun, STALE_RUN_TIMEOUT_MS } from '../src/seo/workflow'
 import type { WordPressSeoAdapter } from '../src/seo/wp-adapter'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 function createFakeStep() {

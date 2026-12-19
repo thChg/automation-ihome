@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { api } from '../src/api'
-import { createSessionToken, SESSION_COOKIE } from '../src/auth'
+import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth'
 import type { AiSkillRecord } from '../src/skills/types'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 function makeEnv(db: D1Database): CloudflareEnv {
