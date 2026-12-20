@@ -374,7 +374,7 @@ function SkillBulkImportForm({
         {/* Task types */}
         <div className="space-y-2">
           <Label>Gắn mặc định vào các tác vụ</Label>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {SKILL_TASK_OPTIONS.map((task) => {
               const checked = taskTypes.includes(task.value)
               return (

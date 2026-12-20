@@ -22,14 +22,20 @@ import {
   createSeoSite,
   ensureDefaultSeoSite,
   getSeoSiteById,
+  getSiteWooCommerceCredentials,
   listSeoSites,
   resolveSeoSite,
+  saveSiteWooCommerceCredentials,
   saveSiteWordPressCredentials,
   syncSiteGscJobs,
   updateSeoSite,
   type SeoBrandProfile,
   type SeoSiteRecord,
 } from './sites'
+import {
+  listWooCommerceCategories,
+  verifyWooCommerceConnection,
+} from '../products/wc-client'
 import {
   createInitialRunProgress,
   DEFAULT_SEO_JOB_CONFIG,
@@ -549,6 +555,60 @@ seoRoutes.post('/sites/:siteId/wordpress', async (context) => {
     applicationPassword,
   })
   return context.json(saved)
+})
+
+seoRoutes.post('/sites/:siteId/woocommerce', async (context) => {
+  const siteId = parseId(context.req.param('siteId'))
+  if (!siteId) throw new HTTPException(400, { message: 'Invalid siteId' })
+
+  const site = await getSeoSiteById(context.env.DB, siteId)
+  if (!site || site.status !== 'ACTIVE') {
+    throw new HTTPException(404, { message: 'Không tìm thấy website SEO' })
+  }
+
+  const body = await readJson(context)
+  const consumerKey = requiredString(body.consumerKey, 'consumerKey')
+  const consumerSecret = requiredString(body.consumerSecret, 'consumerSecret')
+  const rawSiteUrl = typeof body.siteUrl === 'string' && body.siteUrl.trim()
+    ? body.siteUrl.trim()
+    : site.wpSiteUrl
+  if (!rawSiteUrl) {
+    throw new HTTPException(400, { message: 'Website chưa cấu hình WordPress site URL' })
+  }
+
+  const categories = await verifyWooCommerceConnection({
+    siteUrl: rawSiteUrl,
+    consumerKey,
+    consumerSecret,
+  })
+
+  const saved = await saveSiteWooCommerceCredentials(context.env, siteId, {
+    siteUrl: rawSiteUrl,
+    consumerKey,
+    consumerSecret,
+  })
+  return context.json({
+    ...saved,
+    categories,
+  })
+})
+
+seoRoutes.get('/sites/:siteId/woocommerce/categories', async (context) => {
+  const siteId = parseId(context.req.param('siteId'))
+  if (!siteId) throw new HTTPException(400, { message: 'Invalid siteId' })
+
+  const site = await getSeoSiteById(context.env.DB, siteId)
+  if (!site || site.status !== 'ACTIVE') {
+    throw new HTTPException(404, { message: 'Không tìm thấy website SEO' })
+  }
+
+  const creds = await getSiteWooCommerceCredentials(context.env, siteId)
+  if (!creds) {
+    throw new HTTPException(400, { message: 'Website chưa kết nối WooCommerce REST API' })
+  }
+
+  const categories = await listWooCommerceCategories(creds)
+  return context.json({ categories })
 })
 
 seoRoutes.delete('/sites/:siteId', async (context) => {

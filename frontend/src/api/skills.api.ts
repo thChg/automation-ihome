@@ -6,6 +6,7 @@ export type AiSkillTaskType =
   | 'SEO_ARTICLE_WRITING'
   | 'SEO_AUDIT_OPTIMIZE'
   | 'COMPETITOR_RESEARCH'
+  | 'WOOCOMMERCE_PRODUCT_WRITING'
 
 export type SkillConflictStrategy = 'OVERWRITE' | 'RENAME' | 'SKIP'
 

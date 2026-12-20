@@ -30,6 +30,7 @@ export interface SeoSiteRecord {
   wpSiteUrl: string
   wpUsername: string
   wpStatus: 'CONNECTED' | 'DISCONNECTED'
+  wcStatus: 'CONNECTED' | 'DISCONNECTED'
   brandProfile: SeoBrandProfile
   isDefault: boolean
   status: 'ACTIVE' | 'ARCHIVED'
@@ -43,9 +44,15 @@ export interface SiteWordPressCredentials {
   applicationPassword: string
 }
 
+export interface SiteWooCommerceCredentials {
+  siteUrl: string
+  consumerKey: string
+  consumerSecret: string
+}
+
 const SITE_PUBLIC_COLUMNS = `
   id, slug, name, gsc_site_url, wp_site_url, wp_username,
-  wp_status, brand_profile_json, is_default, status, created_at, updated_at
+  wp_status, wc_status, brand_profile_json, is_default, status, created_at, updated_at
 `
 
 const VALID_POST_TYPES = new Set<SeoPostType>(['post', 'product', 'page'])
@@ -225,6 +232,7 @@ function mapSiteRow(row: Record<string, unknown>): SeoSiteRecord {
     wpSiteUrl,
     wpUsername: String(s.wpUsername ?? ''),
     wpStatus: s.wpStatus === 'CONNECTED' ? 'CONNECTED' : 'DISCONNECTED',
+    wcStatus: s.wcStatus === 'CONNECTED' ? 'CONNECTED' : 'DISCONNECTED',
     brandProfile: parseBrandProfile(s.brandProfileJson, fallbackUrl),
     isDefault: Boolean(s.isDefault),
     status: s.status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE',
@@ -602,7 +610,9 @@ export async function updateSeoSite(
     ? `,
           wp_status = 'DISCONNECTED',
           wp_username = '',
-          encrypted_wp_credentials = NULL`
+          encrypted_wp_credentials = NULL,
+          wc_status = 'DISCONNECTED',
+          encrypted_wc_credentials = NULL`
     : ''
   const updateIndex = statements.length
   statements.push(
@@ -724,6 +734,77 @@ export async function getSiteWordPressCredentials(
     siteUrl,
     username,
     applicationPassword,
+  }
+}
+
+export async function saveSiteWooCommerceCredentials(
+  env: CloudflareEnv,
+  siteId: number,
+  creds: { consumerKey: string; consumerSecret: string; siteUrl?: string },
+): Promise<SeoSiteRecord> {
+  const existing = await getSeoSiteById(env.DB, siteId)
+  if (!existing) throw new HTTPException(404, { message: 'Không tìm thấy website SEO' })
+
+  const rawSiteUrl = typeof creds.siteUrl === 'string' && creds.siteUrl.trim()
+    ? creds.siteUrl.trim()
+    : existing.wpSiteUrl
+  const siteUrl = rawSiteUrl ? normalizeOptionalHttpUrl(rawSiteUrl, 'WooCommerce site URL') : ''
+  if (!siteUrl) {
+    throw new HTTPException(400, { message: 'Website chưa có WordPress site URL' })
+  }
+
+  const consumerKey = typeof creds.consumerKey === 'string' ? creds.consumerKey.trim() : ''
+  const consumerSecret = typeof creds.consumerSecret === 'string' ? creds.consumerSecret.trim() : ''
+  if (!consumerKey || !consumerSecret) {
+    throw new HTTPException(400, { message: 'Consumer Key và Consumer Secret WooCommerce là bắt buộc' })
+  }
+
+  const encrypted = await encryptCredentials(env, {
+    siteUrl,
+    consumerKey,
+    consumerSecret,
+  })
+  const timestamp = nowIso()
+
+  const row = await env.DB.prepare(`
+    UPDATE seo_sites
+    SET encrypted_wc_credentials = ?,
+        wc_status = 'CONNECTED',
+        updated_at = ?
+    WHERE id = ?
+    RETURNING ${SITE_PUBLIC_COLUMNS}
+  `).bind(encrypted, timestamp, siteId).first<Record<string, unknown>>()
+  if (!row) throw new HTTPException(404, { message: 'Không tìm thấy website SEO' })
+  return mapSiteRow(row)
+}
+
+export async function getSiteWooCommerceCredentials(
+  env: CloudflareEnv,
+  siteId: number,
+): Promise<SiteWooCommerceCredentials | null> {
+  if (!Number.isSafeInteger(siteId) || siteId <= 0) return null
+  const row = await env.DB.prepare(`
+    SELECT wp_site_url, encrypted_wc_credentials, wc_status
+    FROM seo_sites
+    WHERE id = ?
+    LIMIT 1
+  `).bind(siteId).first<{
+    wp_site_url: string
+    encrypted_wc_credentials: string | null
+    wc_status: string
+  }>()
+  if (!row || row.wc_status !== 'CONNECTED' || !row.encrypted_wc_credentials) return null
+
+  const decrypted = await decryptCredentials<Partial<SiteWooCommerceCredentials>>(env, row.encrypted_wc_credentials)
+  const siteUrl = (decrypted.siteUrl || row.wp_site_url || '').trim()
+  const consumerKey = typeof decrypted.consumerKey === 'string' ? decrypted.consumerKey.trim() : ''
+  const consumerSecret = typeof decrypted.consumerSecret === 'string' ? decrypted.consumerSecret.trim() : ''
+  if (!siteUrl || !consumerKey || !consumerSecret) return null
+
+  return {
+    siteUrl,
+    consumerKey,
+    consumerSecret,
   }
 }
 

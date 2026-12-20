@@ -239,7 +239,7 @@ export function TaskSkillBundleTab({
         </CardContent>
       </Card>
 
-      {/* 3 Task sub-tabs */}
+      {/* 4 Task sub-tabs */}
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Chọn tác vụ AI">
         {SKILL_TASK_OPTIONS.map((option) => {
           const isSelected = option.value === taskType

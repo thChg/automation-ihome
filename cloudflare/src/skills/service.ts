@@ -175,7 +175,7 @@ export function parseSkillTaskType(value: unknown): AiSkillTaskType {
     return value as AiSkillTaskType
   }
   throw new HTTPException(400, {
-    message: 'Loại tác vụ (taskType) không hợp lệ. Chỉ chấp nhận SEO_ARTICLE_WRITING, SEO_AUDIT_OPTIMIZE hoặc COMPETITOR_RESEARCH.',
+    message: 'Loại tác vụ (taskType) không hợp lệ. Chỉ chấp nhận SEO_ARTICLE_WRITING, SEO_AUDIT_OPTIMIZE, COMPETITOR_RESEARCH hoặc WOOCOMMERCE_PRODUCT_WRITING.',
   })
 }
 

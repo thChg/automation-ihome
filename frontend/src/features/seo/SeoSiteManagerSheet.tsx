@@ -1,4 +1,4 @@
-import { Archive, CheckCircle2, Globe, Plug, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Archive, CheckCircle2, Globe, Plug, RefreshCw, ShieldCheck, ShoppingBag } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { seoApi, type SeoBrandProfile, type SeoPostType, type SeoSite } from '../../api'
@@ -44,6 +44,8 @@ interface SiteFormState {
   wpSiteUrl: string
   wpUsername: string
   applicationPassword: string
+  wcConsumerKey: string
+  wcConsumerSecret: string
   brandName: string
   domain: string
   businessDescription: string
@@ -70,6 +72,8 @@ function createInitialFormState(site: SeoSite | null): SiteFormState {
     wpSiteUrl: site?.wpSiteUrl ?? '',
     wpUsername: site?.wpUsername ?? '',
     applicationPassword: '',
+    wcConsumerKey: '',
+    wcConsumerSecret: '',
     brandName: site?.brandProfile.brandName ?? '',
     domain: site?.brandProfile.domain ?? '',
     businessDescription: site?.brandProfile.businessDescription ?? '',
@@ -120,7 +124,7 @@ function SeoSiteManagerForm({
   const [form, setForm] = useState<SiteFormState>(() => createInitialFormState(initialSite))
   const [gscOptions, setGscOptions] = useState<Array<{ siteUrl: string; permissionLevel: string }>>([])
   const [manualGscMode, setManualGscMode] = useState(false)
-  const [busyAction, setBusyAction] = useState<'save-site' | 'load-gsc' | 'save-wp' | 'delete-site' | null>(null)
+  const [busyAction, setBusyAction] = useState<'save-site' | 'load-gsc' | 'save-wp' | 'save-wc' | 'delete-site' | null>(null)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
 
   const isEditMode = persistedSite !== null
@@ -199,6 +203,51 @@ function SeoSiteManagerForm({
       await onWpSaved(res.data)
     } catch (err) {
       toast.error(extractApiError(err, 'Không thể kết nối WordPress. Kiểm tra URL, Username hoặc Application Password.'))
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleSaveWooCommerce() {
+    if (!persistedSite) return
+    const consumerKey = form.wcConsumerKey.trim()
+    const consumerSecret = form.wcConsumerSecret.trim()
+    const siteUrl = form.wpSiteUrl.trim() || persistedSite.wpSiteUrl
+
+    if (!siteUrl) {
+      toast.error('Vui lòng nhập WordPress Site URL trước khi kết nối WooCommerce')
+      return
+    }
+    if (!consumerKey || !consumerSecret) {
+      toast.error('Vui lòng nhập đầy đủ Consumer Key và Consumer Secret của WooCommerce')
+      return
+    }
+
+    setBusyAction('save-wc')
+    try {
+      const res = await seoApi.saveSiteWooCommerceCredentials(persistedSite.id, {
+        consumerKey,
+        consumerSecret,
+        siteUrl,
+      })
+      const { categories, ...savedSite } = res.data
+      setPersistedSite(savedSite)
+      setForm((prev) => ({
+        ...prev,
+        wcConsumerKey: '',
+        wcConsumerSecret: '',
+      }))
+      toast.success(
+        `Đã kết nối WooCommerce thành công (${categories.length} danh mục sản phẩm)`,
+      )
+      await onWpSaved(savedSite)
+    } catch (err) {
+      toast.error(
+        extractApiError(
+          err,
+          'Không thể kết nối WooCommerce REST API. Kiểm tra Consumer Key, Consumer Secret và quyền Đọc/Ghi.',
+        ),
+      )
     } finally {
       setBusyAction(null)
     }
@@ -488,9 +537,14 @@ function SeoSiteManagerForm({
                 <span>Kết nối WordPress (REST API)</span>
               </div>
               {isEditMode && (
-                <Badge variant={persistedSite.wpStatus === 'CONNECTED' ? 'success' : 'warning'}>
-                  {persistedSite.wpStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
-                </Badge>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={persistedSite.wpStatus === 'CONNECTED' ? 'success' : 'warning'}>
+                    WP: {persistedSite.wpStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
+                  </Badge>
+                  <Badge variant={persistedSite.wcStatus === 'CONNECTED' ? 'success' : 'secondary'}>
+                    WC: {persistedSite.wcStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
+                  </Badge>
+                </div>
               )}
             </div>
 
@@ -548,6 +602,81 @@ function SeoSiteManagerForm({
             ) : (
               <p className="text-[11px] text-muted-foreground">
                 Nếu nhập đủ URL, Username và Application Password, hệ thống sẽ tự động kiểm tra và lưu kết nối WordPress ngay khi tạo site.
+              </p>
+            )}
+          </section>
+
+          {/* WooCommerce REST API v3 */}
+          <section className="space-y-4 border-t border-border pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <ShoppingBag className="h-3.5 w-3.5 text-primary" />
+                <span>Kết nối WooCommerce (REST API v3)</span>
+              </div>
+              {isEditMode && (
+                <Badge variant={persistedSite.wcStatus === 'CONNECTED' ? 'success' : 'secondary'}>
+                  {persistedSite.wcStatus === 'CONNECTED' ? 'Đã kết nối' : 'Chưa kết nối'}
+                </Badge>
+              )}
+            </div>
+
+            {isEditMode ? (
+              <>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="site-wc-key">Consumer Key (ck_...)</Label>
+                    <Input
+                      id="site-wc-key"
+                      type="password"
+                      autoComplete="new-password"
+                      className="font-mono"
+                      placeholder={
+                        persistedSite.wcStatus === 'CONNECTED'
+                          ? 'Nhập để cập nhật Consumer Key mới'
+                          : 'ck_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+                      }
+                      value={form.wcConsumerKey}
+                      onChange={(e) => updateField('wcConsumerKey', e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="site-wc-secret">Consumer Secret (cs_...)</Label>
+                    <Input
+                      id="site-wc-secret"
+                      type="password"
+                      autoComplete="new-password"
+                      className="font-mono"
+                      placeholder={
+                        persistedSite.wcStatus === 'CONNECTED'
+                          ? 'Nhập để cập nhật Consumer Secret mới'
+                          : 'cs_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+                      }
+                      value={form.wcConsumerSecret}
+                      onChange={(e) => updateField('wcConsumerSecret', e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
+                  <p className="text-xs text-muted-foreground">
+                    WooCommerce → Cài đặt → Nâng cao → REST API, quyền Đọc/Ghi.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={busyAction === 'save-wc'}
+                    disabled={isBusy && busyAction !== 'save-wc'}
+                    onClick={() => void handleSaveWooCommerce()}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Kiểm tra &amp; Lưu WooCommerce
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">
+                Sau khi tạo website, bạn có thể mở lại phần cấu hình để kết nối WooCommerce REST API v3 (Consumer Key &amp; Consumer Secret, quyền Đọc/Ghi).
               </p>
             )}
           </section>

@@ -63,6 +63,8 @@ export type {
 export { seoApi } from './seo.api'
 export type {
   CreateSeoSitePayload,
+  SaveSiteWooCommercePayload,
+  SaveSiteWooCommerceResponse,
   SaveSiteWordPressPayload,
   SeoBrandProfile,
   SeoConfigResponse,
@@ -83,4 +85,39 @@ export type {
   SeoTrackedArticle,
   SeoUrlTask,
   UpdateSeoSitePayload,
+  WooCommerceCategory,
 } from './seo.api'
+export {
+  productsApi,
+  scrapeProductUrl,
+  scanCompetitorPrices,
+  listProductDrafts,
+  getProductDraft,
+  createProductDraft,
+  updateProductDraft,
+  regenerateProductDraft,
+  publishProductDraft,
+  deleteProductDraft,
+} from './products.api'
+export type {
+  CompetitorPriceItem,
+  CompetitorPriceScanResult,
+  CreateProductDraftInput,
+  DeleteProductDraftResult,
+  ListProductDraftsParams,
+  ProductDraftDetail,
+  ProductDraftStatus,
+  ProductDraftSummary,
+  ProductPublicationMode,
+  ProductSourceImage,
+  ProductSpecItem,
+  ProductStockStatus,
+  PublishProductDraftInput,
+  PublishProductDraftResult,
+  RegenerateProductDraftInput,
+  ScanCompetitorPricesInput,
+  ScrapedProductImage,
+  ScrapedProductSource,
+  UpdateProductDraftInput,
+  UploadedProductMedia,
+} from './products.api'

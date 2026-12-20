@@ -1,6 +1,7 @@
 import { HTTPException } from 'hono/http-exception'
 import { estimateSkillTokens } from './parser'
 import {
+  AI_SKILL_TASK_TYPES,
   SKILL_HARD_CHAR_LIMIT,
   SKILL_SOFT_TOKEN_WARNING,
   type AiSkillRecord,
@@ -36,11 +37,7 @@ interface BindingDbRow {
   sort_order: number
 }
 
-const VALID_TASK_TYPES = new Set<AiSkillTaskType>([
-  'SEO_ARTICLE_WRITING',
-  'SEO_AUDIT_OPTIMIZE',
-  'COMPETITOR_RESEARCH',
-])
+const VALID_TASK_TYPES = new Set<AiSkillTaskType>(AI_SKILL_TASK_TYPES)
 
 const SQL_IN_CHUNK_SIZE = 50
 

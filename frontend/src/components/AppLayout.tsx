@@ -7,6 +7,7 @@ import {
   PanelLeftOpen,
   PenSquare,
   Plug,
+  ShoppingBag,
   Sun,
   TrendingUp,
   UserCircle,
@@ -29,6 +30,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Tổng quan', icon: <LayoutDashboard className="h-4 w-4 shrink-0" />, end: true },
   { to: '/writer', label: 'Viết bài SEO', icon: <PenSquare className="h-4 w-4 shrink-0" /> },
+  { to: '/products', label: 'Sản phẩm Woo', icon: <ShoppingBag className="h-4 w-4 shrink-0" /> },
   { to: '/seo', label: 'SEO & GSC', icon: <TrendingUp className="h-4 w-4 shrink-0" /> },
   { to: '/skills', label: 'Thư viện Skill', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
   { to: '/configuration', label: 'Tích hợp', icon: <Plug className="h-4 w-4 shrink-0" /> },
