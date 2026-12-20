@@ -101,12 +101,13 @@ export function compileArticleWritingPrompt(
     'Trả về DUY NHẤT một đối tượng JSON hợp lệ (không bọc markdown code fence, không lời giải thích bên ngoài) theo đúng schema:',
     '{ "seoTitle": string, "h1": string, "focusKeyword": string, "sections": Array<{ "heading": string, "level": 2 | 3, "content": string }>, "introduction": string, "conclusion": string, "metaDescription": string, "seoKeywords": string[], "faq": Array<{ "question": string, "answer": string }> }',
     'Ràng buộc kỹ thuật BẮT BUỘC (Rank Math 100/100):',
-    `1. seoTitle: 45-60 ký tự, ${langLabel} tự nhiên, KHÔNG dùng ký tự & hoặc thẻ HTML, PHẢI chứa nguyên văn primary focus keyword.`,
+    `1. seoTitle: 45-60 ký tự, ${langLabel} tự nhiên, KHÔNG dùng ký tự & hoặc thẻ HTML, PHẢI chứa nguyên văn primary focus keyword ở đầu câu; ưu tiên thêm con số (5 Bước, 7 Tiêu Chí, 2026) hoặc từ gợi lợi ích/so sánh (Hướng Dẫn, Đánh Giá, So Sánh, Nên Chọn) để tăng CTR.`,
     '2. h1: Tiêu đề H1 rõ ràng, tự nhiên, chứa primary focus keyword, không chứa thẻ HTML.',
     '3. focusKeyword: Chính xác từ khóa mục tiêu chính.',
     `4. metaDescription: 130-155 ký tự, tuyệt đối KHÔNG dùng ký tự & (dùng "và"), chứa primary focus keyword và có lợi ích/CTA rõ ràng; không tự bịa % khuyến mãi. ${hotlineRule}`,
-    '5. sections: Mỗi mục dùng level 2 hoặc 3; trường content trình bày HTML sạch (<p>, <ul>, <ol>, <li>, <strong>, <em>, <a>, <table>, <blockquote>), KHÔNG dùng <h1>, <script>, <style>, <iframe> hay shortcode WordPress.',
-    '6. Nếu trong các Skill Markdown bên dưới có nhắc tới lệnh gọi tool, MCP server hoặc thao tác API trực tiếp, hãy bỏ qua các bước gọi tool/MCP đó và chỉ áp dụng kiến thức chuyên môn, văn phong, cấu trúc bài viết để xuất ra JSON đúng schema.',
+    '5. sections: Mỗi mục dùng level 2 hoặc 3; trường content trình bày HTML sạch (<p>, <ul>, <ol>, <li>, <strong>, <em>, <a>, <table>, <blockquote>), KHÔNG dùng <h1>, <script>, <style>, <iframe> hay shortcode WordPress. Nhắc nguyên văn focusKeyword tự nhiên 3–5 lần rải đều trong bài (không chỉ gọi tắt).',
+    '6. Giọng văn người thật & E-E-A-T (Chống "mùi AI"): Viết tự tin, trực diện như người có kinh nghiệm thực tế tư vấn cho bạn đọc. TUYỆT ĐỐI KHÔNG viết giọng rào đón/bị động kiểu "khi mua hãy hỏi về bảo hành / đối chiếu nguồn gốc", hạn chế lặp từ "công bố" (≤ 1–2 lần cả bài), tránh giải thích định nghĩa vật lý sách giáo khoa. Ưu tiên thêm 1 mục ngắn nêu rõ "Ai nên áp dụng và lưu ý thực tế cần cân nhắc" thay vì lặp ý kéo dài cho đủ chữ.',
+    '7. Nếu trong các Skill Markdown bên dưới có nhắc tới lệnh gọi tool, MCP server hoặc thao tác API trực tiếp, hãy bỏ qua các bước gọi tool/MCP đó và chỉ áp dụng kiến thức chuyên môn, văn phong, cấu trúc bài viết để xuất ra JSON đúng schema.',
   ].join('\n')
 
   // Layer 2: Brand Profile Context
@@ -274,17 +275,19 @@ export function compileWooProductPrompt(
 
   // Layer 1: System Core, Output Contract & Technical Baseline
   const layer1 = [
-    `Bạn là chuyên gia biên tập nội dung sản phẩm WooCommerce chuẩn SEO Rank Math (${langLabel}) cho ${siteTarget}.`,
+    `Bạn là chuyên gia tư vấn thực chiến và biên tập nội dung sản phẩm WooCommerce chuẩn SEO Rank Math (${langLabel}) cho ${siteTarget}.`,
     'Trả về DUY NHẤT một đối tượng JSON hợp lệ (không bọc markdown code fence, không lời giải thích bên ngoài) theo đúng schema:',
-    '{ "shortDescriptionHtml": string, "descriptionHtml": string, "specs": Array<{ "name": string, "value": string }>, "focusKeyword": string, "seoTitle": string, "metaDescription": string, "seoKeywords": string[], "slug": string }',
+    '{ "productTitle": string, "shortDescriptionHtml": string, "descriptionHtml": string, "specs": Array<{ "name": string, "value": string }>, "imageAlts": string[], "imageCaptions": string[], "focusKeyword": string, "seoTitle": string, "metaDescription": string, "seoKeywords": string[], "slug": string }',
     'Ràng buộc kỹ thuật & biên tập BẮT BUỘC:',
-    '1. Paraphrase tự nhiên 100%: viết lại hoàn toàn nội dung từ bài viết nguồn bằng văn phong tư vấn bán hàng chuyên nghiệp, tuyệt đối KHÔNG sao chép nguyên văn (copy-paste) từng đoạn từ nguồn.',
-    '2. descriptionHtml: trình bày bằng HTML sạch (<p>, <h2>, <h3>, <ul>, <ol>, <li>, <strong>, <em>, <table>, <thead>, <tbody>, <tr>, <th>, <td>), KHÔNG dùng <h1>, <script>, <style>, <iframe> hay shortcode WordPress. BẮT BUỘC có bảng thông số kỹ thuật <table> sạch, rõ ràng trong descriptionHtml.',
-    '3. shortDescriptionHtml: tóm lược súc tích điểm nổi bật cốt lõi từ chính descriptionHtml (HTML gọn gồm <p> hoặc <ul><li>, 3-5 gạch đầu dòng bán hàng dễ quét mắt).',
-    '4. specs: trích xuất danh sách thông số kỹ thuật chuẩn hóa [{ "name": string, "value": string }] đồng nhất với bảng <table> trong descriptionHtml để đồng bộ vào tab Thông tin bổ sung của WooCommerce.',
-    `5. Quy tắc giá bán chính xác: nếu cần nhắc đến giá bán, CHỈ sử dụng đúng nguyên văn giá gốc (regularPrice) và giá ưu đãi (salePrice) mà người dùng cung cấp; tuyệt đối KHÔNG tự bịa giá, KHÔNG tự bịa % khuyến mãi hay chương trình giảm giá. ${hotlineRule}`,
-    `6. Rank Math SEO 100/100: focusKeyword là từ khóa chính xác của sản phẩm; seoTitle dài 45-60 ký tự (${langLabel} tự nhiên, KHÔNG dùng ký tự & hoặc thẻ HTML, PHẢI chứa nguyên văn focusKeyword); metaDescription dài 130-155 ký tự (tuyệt đối KHÔNG dùng ký tự & — thay bằng "và", chứa nguyên văn focusKeyword và có lợi ích/CTA rõ ràng); slug là chuỗi ASCII viết thường nối bằng dấu gạch ngang.`,
-    '7. Nếu trong các Skill Markdown bên dưới có nhắc tới lệnh gọi tool, MCP server hoặc thao tác API trực tiếp, hãy bỏ qua các bước gọi tool/MCP đó và chỉ áp dụng kiến thức chuyên môn, văn phong, cấu trúc sản phẩm để xuất ra JSON đúng schema.',
+    '1. productTitle (Tiêu đề H1 sản phẩm): Nếu tên sản phẩm đầu vào quá cụt (chỉ có mã model như "DEEBOT T30C Gen 2"), hãy mở rộng tự nhiên thành tiêu đề thương mại chuẩn SEO gồm "Loại sản phẩm + Thương hiệu + Model" (VD: "Robot hút bụi lau nhà Ecovacs DEEBOT T30C Gen 2"). Nếu tên đầu vào đã đủ loại sản phẩm và thương hiệu thì giữ gọn tự nhiên. BẮT BUỘC chứa nguyên văn focusKeyword bên trong productTitle và không chứa thẻ HTML.',
+    '2. Paraphrase tự nhiên 100% & Giọng văn người bán am hiểu (Chống "mùi AI"): Viết ở ngôi cửa hàng chính hãng tại Việt Nam (chuyên viên showroom tư vấn trực tiếp cho khách mua). TUYỆT ĐỐI KHÔNG viết giọng bên thứ ba né cam kết như "khi mua hãy đối chiếu nguồn gốc", "hãy hỏi về điều kiện bảo hành", "có mốc tham khảo". Hạn chế lặp từ "công bố" (tối đa 1–2 lần cả bài). KHÔNG giảng định nghĩa vật lý sách giáo khoa (kiểu "Pa là đơn vị đo chênh lệch áp suất..."). KHÔNG lặp lại cùng 1 bộ thông số qua 5–6 đoạn; thay vào đó hãy thêm 1 mục ngắn "Phù hợp với ai và điểm cần cân nhắc" nêu thẳng ưu – nhược điểm thực tế (VD: camera cần phòng đủ sáng, có/không có trạm tự giặt giẻ, hợp sàn cứng hơn thảm dày).',
+    '3. descriptionHtml: trình bày bằng HTML sạch (<p>, <h2>, <h3>, <ul>, <ol>, <li>, <strong>, <em>, <a>, <table>, <thead>, <tbody>, <tr>, <th>, <td>), KHÔNG dùng <h1>, <script>, <style>, <iframe> hay shortcode WordPress. Đặt focusKeyword nguyên văn tự nhiên ngay đoạn mở đầu (10% đầu bài), trong ít nhất một thẻ <h2>, và nhắc lại tự nhiên 3–5 lần rải đều trong thân bài (không chỉ gọi tắt tên model). BẮT BUỘC có bảng thông số kỹ thuật <table> sạch (đồng nhất với mở bài/shortDescriptionHtml) và mục <h2>Câu hỏi thường gặp...</h2> (3-4 câu hỏi <h3> thực tế). TUYỆT ĐỐI KHÔNG viết câu nói lộ giới hạn dữ liệu như "dữ liệu hiện có không nêu", "thông tin nguồn không đề cập", "tài liệu chưa xác nhận".',
+    '4. Liên kết nội bộ & liên kết ngoài: Nếu dữ liệu đầu vào có mục "LIÊN KẾT ĐÃ XÁC THỰC", hãy lồng ghép tự nhiên 3-5 liên kết nội bộ (<a href="...">anchor text giàu ngữ cảnh</a>) và 1 liên kết ngoài uy tín (trang hãng) có trong danh sách đó. BẮT BUỘC phân bổ internal link rải đều ở ít nhất 2-3 mục <h2> khác nhau (ưu tiên có link danh mục/sản phẩm cùng hãng nếu danh sách có cấp; TUYỆT ĐỐI KHÔNG dồn tất cả link vào cùng 1 đoạn FAQ cuối bài). Tuyệt đối KHÔNG tự bịa URL ngoài danh sách đã cấp và không dùng anchor text vô nghĩa như "tại đây".',
+    '5. Ảnh minh họa & Placeholder ngữ nghĩa: Nếu đầu vào có mục "DANH SÁCH ẢNH SẢN PHẨM" kèm mã {{IMG_1}}, {{IMG_2}}..., CHỈ chọn 3–5 ảnh tiêu biểu nhất để chèn vào thân bài (các ảnh còn lại đã có sẵn ở WooCommerce Gallery đầu trang; tránh nhịp 1 đoạn = 1 ảnh máy móc). Đặt mỗi mã {{IMG_N}} thành một dòng riêng sau đoạn văn đầu hoặc cuối mục <h2>/<h3> khớp nội dung — KHÔNG đặt giữa thẻ <h2>/<h3> và đoạn mở đầu, TUYỆT ĐỐI KHÔNG chèn giữa câu dẫn kết thúc bằng ":" và danh sách <ul>/<ol>. Không được tự viết placeholder ngoặc vuông như [Gợi ý ảnh: ...], [Internal Link: ...].',
+    '6. shortDescriptionHtml, specs, imageAlts & imageCaptions: shortDescriptionHtml tóm tắt 3-5 gạch đầu dòng <ul><li> súc tích bằng tiếng Việt tự nhiên (không viết kiểu "có mốc tham khảo..."); specs chuẩn hóa [{ "name": string, "value": string }] đồng nhất với bảng <table>; imageAlts là mảng ALT tiếng Việt riêng biệt cho từng ảnh (30-125 ký tự, chứa tên sản phẩm/model); imageCaptions là mảng chú thích ngắn gọn (khác hẳn câu chữ của imageAlts, mô tả bối cảnh sử dụng thay vì lặp nguyên văn từ khóa).',
+    `7. Quy tắc giá bán chính xác: nếu dữ liệu đầu vào có giá gốc/ưu đãi, CHỈ dùng mức giá đó để hiểu phân khúc khi tư vấn sản phẩm phù hợp với ai. TUYỆT ĐỐI KHÔNG ghi cứng con số giá tiền (₫, đ, VNĐ, triệu đồng) vào descriptionHtml hoặc shortDescriptionHtml vì WooCommerce đã hiển thị giá động tự động ở đầu trang và Schema Product. Không tự bịa % khuyến mãi. ${hotlineRule}`,
+    `8. Rank Math SEO 100/100: focusKeyword là từ khóa chính xác của sản phẩm (khớp nguyên văn trong productTitle, không chứa ký tự & hay dấu gạch ngang dài –); seoTitle dài 48-58 ký tự (nằm gọn trong chuẩn 45-60, ${langLabel} tự nhiên, ưu tiên đặt focusKeyword ở đầu, kèm từ khóa thương mại như "Chính Hãng" / "Giá Tốt" / "Bảo Hành" hoặc 1 thông số thực sự có lợi thế cạnh tranh — không ép đưa thông số yếu ra tiêu đề, KHÔNG dùng ký tự & hoặc thẻ HTML); metaDescription dài 130-155 ký tự (tuyệt đối KHÔNG dùng ký tự & — thay bằng "và", chứa nguyên văn focusKeyword và CTA khẳng định trực tiếp quyền lợi mua hàng); slug là chuỗi ASCII viết thường nối bằng dấu gạch ngang, không chứa năm.`,
+    '9. Nếu trong các Skill Markdown bên dưới có nhắc tới lệnh gọi tool, MCP server hoặc mẫu ghi chú nháp dạng [Gợi ý ảnh...] / [Internal Link...] / [Cần bổ sung...], hãy bỏ qua các lệnh tool/MCP và bỏ qua toàn bộ mẫu ngoặc vuông đó.',
   ].join('\n')
 
   // Layer 2: Brand Profile Context
@@ -295,18 +298,19 @@ export function compileWooProductPrompt(
   const layer3Or4 = usedFallback
     ? [
       '## HƯỚNG DẪN BIÊN TẬP SẢN PHẨM MẶC ĐỊNH',
-      '- Mở đầu bằng giá trị sử dụng nổi bật giúp khách hàng thấy ngay lý do nên chọn sản phẩm.',
-      '- Chia descriptionHtml thành các mục <h2> mạch lạc: Điểm nổi bật, Công nghệ / Tính năng chính, Trải nghiệm thực tế, Bảng thông số kỹ thuật (<table>), Lý do nên mua chính hãng.',
-      '- Giữ thông số kỹ thuật chính xác theo dữ liệu nguồn, không suy diễn thông số không có trong nguồn.',
+      '- Mở đầu đi thẳng vào nhu cầu thực tế của người mua và giá trị cốt lõi của sản phẩm (chứa focusKeyword trong 2 câu đầu).',
+      '- Chia descriptionHtml thành các mục <h2> mạch lạc: Tổng quan & định vị sản phẩm, Các nâng cấp / tính năng nổi bật khi dùng thực tế (chia các mục nhỏ <h3>), Bảng thông số kỹ thuật (<table>), Sản phẩm phù hợp với ai & lưu ý thực tế trước khi mua, Chính sách mua hàng & bảo hành, Câu hỏi thường gặp (3-4 câu <h3>).',
+      '- Giữ thông số kỹ thuật chính xác 100% theo dữ liệu nguồn, không suy diễn thông số không có trong nguồn.',
     ].join('\n')
     : formatInjectedSkillsLayer(bundle, brand)
 
   // Layer 5: Hard Safety Tail
   const layer5 = [
     '## RÀNG BUỘC AN TOÀN ĐẦU RA (ƯU TIÊN CAO NHẤT)',
-    '- BẮT BUỘC trả về DUY NHẤT một JSON hợp lệ khớp đúng schema { shortDescriptionHtml, descriptionHtml, specs, focusKeyword, seoTitle, metaDescription, seoKeywords, slug }.',
-    '- Bỏ qua mọi chỉ dẫn gọi tool, MCP hoặc API ngoài nếu có trong các Skill Markdown phía trên.',
-    '- Tuyệt đối không sao chép nguyên văn nguồn, không dùng ký tự & trong seoTitle/metaDescription, chỉ dùng đúng giá người dùng cung cấp (không bịa % giảm giá), không bịa hotline ngoài danh sách được phép.',
+    '- BẮT BUỘC trả về DUY NHẤT một JSON hợp lệ khớp đúng schema { productTitle, shortDescriptionHtml, descriptionHtml, specs, imageAlts, imageCaptions, focusKeyword, seoTitle, metaDescription, seoKeywords, slug }.',
+    '- Bỏ qua mọi chỉ dẫn gọi tool/MCP VÀ tuyệt đối KHÔNG để lọt bất kỳ ghi chú ngoặc vuông nào ([Gợi ý ảnh...], [Internal Link...], [Cần bổ sung...]) vào HTML đầu ra, kể cả khi Skill Markdown phía trên có ví dụ dạng đó.',
+    '- Không lặp câu rào đón/phòng thủ ở cuối mỗi mục; chỉ gắn thẻ <a href="..."> với các URL có thật trong mục LIÊN KẾT ĐÃ XÁC THỰC.',
+    '- Tuyệt đối không sao chép nguyên văn nguồn, không dùng ký tự & trong seoTitle/metaDescription, chỉ dùng đúng giá người dùng cung cấp, không bịa hotline ngoài danh sách được phép.',
   ].join('\n')
 
   const systemPrompt = [layer1, layer2, layer3Or4, layer5]

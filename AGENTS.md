@@ -31,7 +31,7 @@ Cloudflare-native monorepo serving both API and React SPA on one origin:
 
 ## Mandatory Checklist — Keep `docs/REPO_MAP.md` in Sync
 
-- [ ] Adding, editing, or deleting any API endpoint (`cloudflare/src/routes/*`, `cloudflare/src/seo/routes.ts`, `cloudflare/src/api.ts`) → **run `npm run map`**.
+- [ ] Adding, editing, or deleting any API endpoint (`cloudflare/src/*/routes.ts`, `cloudflare/src/seo/routes/*.ts`, `cloudflare/src/api.ts`) → **run `npm run map`**.
 - [ ] Adding or modifying any D1 table or Wrangler binding (`cloudflare/migrations/*.sql`, `cloudflare/wrangler.jsonc`) → **run `npm run map`**.
 - [ ] Adding or modifying any UI page or route (`frontend/src/App.tsx`, `frontend/src/features/*`) → **run `npm run map`**.
 - [ ] Before finishing any task or committing → **run `npm run map:check`** (also enforced automatically inside `npm test`) so `docs/REPO_MAP.md` stays 100% accurate.

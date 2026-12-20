@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { encryptCredentials } from '../src/integrations'
+import { encryptCredentials } from '../src/integrations/service'
 import { createSeoSite, saveSiteWordPressCredentials } from '../src/seo/sites'
 import {
   createWordPressSeoAdapter,
@@ -7,7 +7,7 @@ import {
   McpWordPressSeoAdapter,
   WordPressRateLimitError,
 } from '../src/seo/wp-adapter'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 afterEach(() => {

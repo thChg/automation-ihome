@@ -1,19 +1,13 @@
 import {
   AlertTriangle,
   CheckCircle2,
-  Code2,
-  Cpu,
   ExternalLink,
-  Eye,
   FileEdit,
-  Globe,
-  Layers,
   Loader2,
   PenSquare,
   RefreshCw,
   Save,
   Send,
-  Sparkles,
   Trash2,
   WifiOff,
   XCircle,
@@ -35,29 +29,25 @@ import {
   ConfirmDialog,
   EmptyState,
   Input,
-  Label,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
   Skeleton,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-  Textarea,
 } from '../../components/ui'
-import { cn, formatDateVi, formatNumber } from '../../lib/utils'
-import { DRAFT_STATUS_META, isDraftInProgress } from './useWriterPage'
 import {
-  evaluateRankMathPreflight,
-  sanitizePreviewHtml,
-  WRITER_META_DESC_MAX,
-  WRITER_META_DESC_MIN,
-  WRITER_SEO_TITLE_MAX,
-  WRITER_SEO_TITLE_MIN,
-} from './writer-helpers'
+  countRoughWords,
+  parseCommaKeywords,
+  serializeCommaKeywords,
+} from '../../lib/content-helpers'
+import { cn, formatDateVi } from '../../lib/utils'
+import { DraftMetaStrip } from './preview/DraftMetaStrip'
+import { WriterContentEditorSection } from './preview/WriterContentEditorSection'
+import { WriterSeoMetaSection } from './preview/WriterSeoMetaSection'
+import { DRAFT_STATUS_META, isDraftInProgress } from './writer-constants'
+import { evaluateRankMathPreflight, sanitizePreviewHtml } from './writer-helpers'
+import { WriterMediaPickerDialog } from './WriterMediaPickerDialog'
 
 interface WriterPreviewPaneProps {
   draft: SeoDraftDetail | null
@@ -72,87 +62,14 @@ interface WriterPreviewPaneProps {
     payload: UpdateDraftPayload,
     options?: { silentToast?: boolean },
   ) => Promise<SeoDraftDetail | null>
-  onPublish: (draftId: number, mode: WriterPublicationMode) => Promise<SeoDraftDetail | null>
+  onPublish: (
+    draftId: number,
+    mode: WriterPublicationMode,
+    scheduledAt?: string,
+  ) => Promise<SeoDraftDetail | null>
   onOpenRegenerate: () => void
   onDelete: (draftId: number) => Promise<boolean>
   onDirtyChange: (dirty: boolean) => void
-}
-
-function parseCommaKeywords(raw: string): string[] {
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const part of raw.split(',')) {
-    const trimmed = part.normalize('NFC').trim()
-    if (!trimmed) continue
-    const key = trimmed.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    result.push(trimmed)
-  }
-  return result
-}
-
-function serializeCommaKeywords(keywords: string[]): string {
-  return keywords.join(', ')
-}
-
-function countRoughWords(html: string): number {
-  const text = html
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!text) return 0
-  return text.split(' ').length
-}
-
-interface DraftMetaStripProps {
-  draft: SeoDraftDetail
-  site: SeoSite | null
-}
-
-function DraftMetaStrip({ draft, site }: DraftMetaStripProps) {
-  const siteLabel = draft.siteName || site?.name || `Site #${draft.siteId}`
-  return (
-    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-      <Badge variant="outline" className="gap-1 text-[11px]">
-        <Globe className="h-3 w-3" />
-        {siteLabel}
-      </Badge>
-
-      {draft.appliedSkills.length === 0 ? (
-        <Badge variant="secondary" className="gap-1 text-[11px]">
-          <Sparkles className="h-3 w-3 opacity-75" />
-          Luật mặc định hệ thống
-        </Badge>
-      ) : (
-        draft.appliedSkills.map((skill) => (
-          <Badge
-            key={skill.id}
-            variant={skill.scope === 'SITE' ? 'default' : 'secondary'}
-            className="gap-1 text-[11px]"
-          >
-            {skill.scope === 'GLOBAL' ? (
-              <Globe className="h-3 w-3 opacity-75" />
-            ) : (
-              <Layers className="h-3 w-3 opacity-75" />
-            )}
-            {skill.name}
-          </Badge>
-        ))
-      )}
-
-      {draft.tokenUsage && (
-        <Badge
-          variant="outline"
-          className="gap-1 font-mono text-[11px]"
-          title={`Prompt: ${formatNumber(draft.tokenUsage.promptTokens)} · Completion: ${formatNumber(draft.tokenUsage.completionTokens)}`}
-        >
-          <Cpu className="h-3 w-3" />
-          {formatNumber(draft.tokenUsage.totalTokens)} token
-        </Badge>
-      )}
-    </div>
-  )
 }
 
 interface WriterPreviewEditorProps {
@@ -166,6 +83,13 @@ interface WriterPreviewEditorProps {
   onOpenRegenerate: () => void
   onRequestDelete: () => void
   onDirtyChange: (dirty: boolean) => void
+}
+
+function defaultScheduledLocalValue(): string {
+  const date = new Date(Date.now() + 24 * 60 * 60 * 1000)
+  date.setHours(9, 0, 0, 0)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
 function WriterPreviewEditor({
@@ -189,10 +113,19 @@ function WriterPreviewEditor({
   const [slug, setSlug] = useState(draft.slug)
   const [metaDescription, setMetaDescription] = useState(draft.metaDescription)
   const [renderedHtml, setRenderedHtml] = useState(draft.renderedHtml)
+  const [featuredMediaId, setFeaturedMediaId] = useState<number | null>(draft.featuredMediaId)
+  const [featuredMediaUrl, setFeaturedMediaUrl] = useState<string | null>(draft.featuredMediaUrl)
+  const [mediaPickerOpen, setMediaPickerOpen] = useState(false)
   const [contentTab, setContentTab] = useState<'preview' | 'html'>('preview')
   const [publicationMode, setPublicationMode] = useState<WriterPublicationMode>(() =>
-    draft.wpStatus === 'publish' ? 'PUBLISH' : 'DRAFT',
+    draft.wpStatus === 'publish'
+      ? 'PUBLISH'
+      : draft.wpStatus === 'future'
+        ? 'FUTURE'
+        : 'DRAFT',
   )
+  const [scheduledLocal, setScheduledLocal] = useState<string>(() => defaultScheduledLocalValue())
+  const [scheduleError, setScheduleError] = useState('')
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false)
 
   const initialSecondaryText = useMemo(
@@ -208,9 +141,13 @@ function WriterPreviewEditor({
       secondaryKeywordsText !== initialSecondaryText ||
       slug !== draft.slug ||
       metaDescription !== draft.metaDescription ||
-      renderedHtml !== draft.renderedHtml
+      renderedHtml !== draft.renderedHtml ||
+      featuredMediaId !== draft.featuredMediaId ||
+      featuredMediaUrl !== draft.featuredMediaUrl
     )
   }, [
+    draft.featuredMediaId,
+    draft.featuredMediaUrl,
     draft.focusKeyword,
     draft.h1,
     draft.keyword,
@@ -218,6 +155,8 @@ function WriterPreviewEditor({
     draft.renderedHtml,
     draft.seoTitle,
     draft.slug,
+    featuredMediaId,
+    featuredMediaUrl,
     focusKeyword,
     h1,
     initialSecondaryText,
@@ -266,6 +205,8 @@ function WriterPreviewEditor({
       slug: slug.trim(),
       metaDescription: metaDescription.trim(),
       renderedHtml,
+      featuredMediaId,
+      featuredMediaUrl,
     }
   }
 
@@ -273,17 +214,31 @@ function WriterPreviewEditor({
     await onSave(draft.id, buildUpdatePayload())
   }
 
-  async function executePublish(mode: WriterPublicationMode) {
+  async function executePublish(mode: WriterPublicationMode, scheduledAt?: string) {
     if (isDirty) {
       const saved = await onSave(draft.id, buildUpdatePayload(), { silentToast: true })
       if (!saved) return
     }
-    await onPublish(draft.id, mode)
+    await onPublish(draft.id, mode, scheduledAt)
   }
 
   function handlePublishClick() {
+    setScheduleError('')
     if (publicationMode === 'PUBLISH') {
       setPublishConfirmOpen(true)
+      return
+    }
+    if (publicationMode === 'FUTURE') {
+      if (!scheduledLocal.trim()) {
+        setScheduleError('Vui lòng chọn ngày giờ hẹn đăng bài.')
+        return
+      }
+      const parsed = new Date(scheduledLocal)
+      if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() + 30_000) {
+        setScheduleError('Thời gian hẹn đăng bài phải ở trong tương lai.')
+        return
+      }
+      void executePublish('FUTURE', parsed.toISOString())
       return
     }
     void executePublish('DRAFT')
@@ -326,7 +281,9 @@ function WriterPreviewEditor({
               <span className="truncate">
                 {draft.wpStatus === 'publish'
                   ? 'Bài viết đã xuất bản công khai trên WordPress'
-                  : 'Bài viết đã lưu dưới dạng Bản nháp trên WordPress'}
+                  : draft.wpStatus === 'future'
+                    ? 'Bài viết đã được lên lịch đăng (Scheduled) trên WordPress'
+                    : 'Bài viết đã lưu dưới dạng Bản nháp trên WordPress'}
                 {draft.wpPostId ? ` (Post #${draft.wpPostId})` : ''}
               </span>
             </div>
@@ -393,195 +350,44 @@ function WriterPreviewEditor({
         </section>
 
         {/* Editable SEO Metadata Fields */}
-        <section className="space-y-3" aria-label="Thông tin SEO và tiêu đề">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="draft-seo-title" className="text-xs font-medium">
-                  SEO Title (Rank Math)
-                </Label>
-                <span
-                  className={cn(
-                    'font-mono text-[11px]',
-                    seoTitleLen >= WRITER_SEO_TITLE_MIN &&
-                      seoTitleLen <= WRITER_SEO_TITLE_MAX &&
-                      !seoTitle.includes('&')
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400',
-                  )}
-                >
-                  {seoTitleLen}/{WRITER_SEO_TITLE_MIN}–{WRITER_SEO_TITLE_MAX}
-                </span>
-              </div>
-              <Input
-                id="draft-seo-title"
-                value={seoTitle}
-                disabled={isBusy}
-                onChange={(event) => setSeoTitle(event.target.value)}
-                placeholder="Tiêu đề SEO hiển thị trên Google (45–60 ký tự)"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="draft-h1" className="text-xs font-medium">
-                H1 / Tiêu đề bài viết (WordPress Title)
-              </Label>
-              <Input
-                id="draft-h1"
-                value={h1}
-                disabled={isBusy}
-                onChange={(event) => setH1(event.target.value)}
-                placeholder="Tiêu đề H1 chính của bài viết"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="draft-focus-keyword" className="text-xs font-medium">
-                Focus Keyword chính
-              </Label>
-              <Input
-                id="draft-focus-keyword"
-                value={focusKeyword}
-                disabled={isBusy}
-                onChange={(event) => setFocusKeyword(event.target.value)}
-                placeholder="Từ khóa trọng tâm Rank Math"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="draft-slug" className="text-xs font-medium">
-                URL Slug (evergreen)
-              </Label>
-              <Input
-                id="draft-slug"
-                value={slug}
-                disabled={isBusy}
-                onChange={(event) => setSlug(event.target.value)}
-                placeholder="vi-du-duong-dan-bai-viet"
-                className="font-mono text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="draft-secondary-keywords" className="text-xs font-medium">
-                Từ khóa phụ
-              </Label>
-              <span className="text-[11px] text-muted-foreground">Phân cách bằng dấu phẩy</span>
-            </div>
-            <Input
-              id="draft-secondary-keywords"
-              value={secondaryKeywordsText}
-              disabled={isBusy}
-              onChange={(event) => setSecondaryKeywordsText(event.target.value)}
-              placeholder="từ khóa phụ 1, từ khóa phụ 2, từ khóa phụ 3"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="draft-meta-desc" className="text-xs font-medium">
-                Meta Description
-              </Label>
-              <span
-                className={cn(
-                  'font-mono text-[11px]',
-                  metaDescLen >= WRITER_META_DESC_MIN &&
-                    metaDescLen <= WRITER_META_DESC_MAX &&
-                    !metaDescription.includes('&')
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-amber-600 dark:text-amber-400',
-                )}
-              >
-                {metaDescLen}/{WRITER_META_DESC_MIN}–{WRITER_META_DESC_MAX}
-              </span>
-            </div>
-            <Textarea
-              id="draft-meta-desc"
-              rows={2}
-              value={metaDescription}
-              disabled={isBusy}
-              onChange={(event) => setMetaDescription(event.target.value)}
-              placeholder="Mô tả ngắn hấp dẫn 130–155 ký tự, không chứa ký tự &"
-            />
-          </div>
-        </section>
+        <WriterSeoMetaSection
+          draft={draft}
+          seoTitle={seoTitle}
+          seoTitleLen={seoTitleLen}
+          h1={h1}
+          focusKeyword={focusKeyword}
+          slug={slug}
+          secondaryKeywordsText={secondaryKeywordsText}
+          metaDescription={metaDescription}
+          metaDescLen={metaDescLen}
+          featuredMediaId={featuredMediaId}
+          featuredMediaUrl={featuredMediaUrl}
+          wpConnected={wpConnected}
+          isBusy={isBusy}
+          onSeoTitleChange={setSeoTitle}
+          onH1Change={setH1}
+          onFocusKeywordChange={setFocusKeyword}
+          onSlugChange={setSlug}
+          onSecondaryKeywordsChange={setSecondaryKeywordsText}
+          onMetaDescriptionChange={setMetaDescription}
+          onOpenMediaPicker={() => setMediaPickerOpen(true)}
+          onClearFeaturedMedia={() => {
+            setFeaturedMediaId(null)
+            setFeaturedMediaUrl(null)
+          }}
+        />
 
         {/* Content Tabs: Preview (sanitized HTML) & Edit HTML */}
-        <section className="space-y-2" aria-label="Nội dung bài viết">
-          <Tabs
-            value={contentTab}
-            onValueChange={(next) => setContentTab(next as 'preview' | 'html')}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <TabsList>
-                <TabsTrigger value="preview" className="gap-1.5">
-                  <Eye className="h-3.5 w-3.5" />
-                  Xem trước
-                </TabsTrigger>
-                <TabsTrigger value="html" className="gap-1.5">
-                  <Code2 className="h-3.5 w-3.5" />
-                  Chỉnh sửa HTML
-                </TabsTrigger>
-              </TabsList>
-
-              <span className="font-mono text-[11px] text-muted-foreground">
-                ~{formatNumber(wordCount)} từ · {formatNumber(renderedHtml.length)} ký tự HTML
-              </span>
-            </div>
-
-            <TabsContent value="preview" className="mt-3">
-              <div className="rounded-lg border border-border bg-background/60 p-5 sm:p-6">
-                {h1.trim() && (
-                  <h1 className="mb-4 border-b border-border pb-3 text-xl font-bold leading-tight text-foreground sm:text-2xl">
-                    {h1.trim()}
-                  </h1>
-                )}
-
-                {sanitizedPreviewHtml.trim() ? (
-                  <article
-                    className={cn(
-                      'text-sm leading-relaxed text-foreground/95',
-                      '[&_h2]:mt-6 [&_h2]:mb-2.5 [&_h2]:text-lg [&_h2]:font-bold [&_h2]:text-foreground',
-                      '[&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:text-foreground',
-                      '[&_h4]:mt-3 [&_h4]:mb-1.5 [&_h4]:text-sm [&_h4]:font-semibold [&_h4]:text-foreground',
-                      '[&_p]:my-2.5',
-                      '[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1',
-                      '[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-1',
-                      '[&_li]:leading-relaxed',
-                      '[&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2 hover:[&_a]:opacity-80',
-                      '[&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/60 [&_blockquote]:bg-muted/40 [&_blockquote]:px-3.5 [&_blockquote]:py-2 [&_blockquote]:italic [&_blockquote]:text-muted-foreground',
-                      '[&_table]:my-4 [&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_table]:overflow-x-auto',
-                      '[&_th]:border [&_th]:border-border [&_th]:bg-muted/60 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-semibold',
-                      '[&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_td]:align-top',
-                      '[&_hr]:my-4 [&_hr]:border-border',
-                      '[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs',
-                      '[&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs',
-                    )}
-                    dangerouslySetInnerHTML={{ __html: sanitizedPreviewHtml }}
-                  />
-                ) : (
-                  <p className="text-sm text-muted-foreground">Chưa có nội dung HTML để xem trước.</p>
-                )}
-              </div>
-            </TabsContent>
-
-            <TabsContent value="html" className="mt-3">
-              <Textarea
-                value={renderedHtml}
-                disabled={isBusy}
-                onChange={(event) => setRenderedHtml(event.target.value)}
-                rows={20}
-                aria-label="Nội dung HTML bài viết"
-                className="min-h-[420px] font-mono text-xs leading-relaxed"
-                placeholder="<h2>Tiêu đề mục</h2><p>Nội dung bài viết...</p>"
-              />
-            </TabsContent>
-          </Tabs>
-        </section>
+        <WriterContentEditorSection
+          contentTab={contentTab}
+          h1={h1}
+          renderedHtml={renderedHtml}
+          sanitizedPreviewHtml={sanitizedPreviewHtml}
+          wordCount={wordCount}
+          isBusy={isBusy}
+          onContentTabChange={setContentTab}
+          onRenderedHtmlChange={setRenderedHtml}
+        />
 
         {/* WordPress disconnected warning */}
         {!wpConnected && (
@@ -660,7 +466,10 @@ function WriterPreviewEditor({
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 value={publicationMode}
-                onValueChange={(next) => setPublicationMode(next as WriterPublicationMode)}
+                onValueChange={(next) => {
+                  setPublicationMode(next as WriterPublicationMode)
+                  setScheduleError('')
+                }}
                 disabled={isBusy || !wpConnected}
               >
                 <SelectTrigger className="h-9 w-[205px] text-xs" aria-label="Chế độ đẩy WordPress">
@@ -668,9 +477,29 @@ function WriterPreviewEditor({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="DRAFT">Bản nháp — Khuyên dùng</SelectItem>
+                  <SelectItem value="FUTURE">Hẹn giờ đăng (Scheduled)</SelectItem>
                   <SelectItem value="PUBLISH">Xuất bản ngay (Công khai)</SelectItem>
                 </SelectContent>
               </Select>
+
+              {publicationMode === 'FUTURE' && (
+                <div className="flex flex-col gap-0.5">
+                  <Input
+                    type="datetime-local"
+                    value={scheduledLocal}
+                    disabled={isBusy || !wpConnected}
+                    onChange={(event) => {
+                      setScheduledLocal(event.target.value)
+                      if (scheduleError) setScheduleError('')
+                    }}
+                    aria-label="Ngày giờ hẹn đăng bài"
+                    className="h-9 w-[195px] text-xs"
+                  />
+                  {scheduleError && (
+                    <span className="text-[11px] text-destructive">{scheduleError}</span>
+                  )}
+                </div>
+              )}
 
               <Button
                 type="button"
@@ -680,12 +509,28 @@ function WriterPreviewEditor({
                 onClick={handlePublishClick}
               >
                 <Send className="h-3.5 w-3.5" />
-                {draft.wpPostId != null ? 'Cập nhật WordPress' : 'Đẩy lên WordPress'}
+                {draft.wpPostId != null
+                  ? 'Cập nhật WordPress'
+                  : publicationMode === 'FUTURE'
+                    ? 'Hẹn giờ đăng'
+                    : 'Đẩy lên WordPress'}
               </Button>
             </div>
           </div>
         </div>
       </CardContent>
+
+      <WriterMediaPickerDialog
+        open={mediaPickerOpen}
+        onOpenChange={setMediaPickerOpen}
+        siteId={draft.siteId}
+        initialQuery={draft.focusKeyword || draft.keyword}
+        selectedMediaId={featuredMediaId}
+        onSelect={(media) => {
+          setFeaturedMediaId(media.id)
+          setFeaturedMediaUrl(media.url)
+        }}
+      />
 
       {/* ConfirmDialog for PUBLISH mode */}
       <ConfirmDialog

@@ -1,9 +1,13 @@
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { saveIntegration } from '../src/integrations'
-import { parseVndPrice, searchGoogleShoppingPrices } from '../src/products/pricing'
+import { saveIntegration } from '../src/integrations/service'
+import {
+  extractPriceFromProductHtml,
+  parseVndPrice,
+  searchGoogleShoppingPrices,
+} from '../src/products/pricing'
 import { scrapeProductSourceUrl } from '../src/products/scraper'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 function makeEnv(db: D1Database, overrides: Partial<CloudflareEnv> = {}): CloudflareEnv {
@@ -240,7 +244,59 @@ describe('parseVndPrice', () => {
   })
 })
 
-describe('searchGoogleShoppingPrices', () => {
+describe('extractPriceFromProductHtml', () => {
+  it('extracts VND price and regularPrice from JSON-LD Product offers and ignores non-VND offers', () => {
+    const htmlVnd = `<!doctype html><html><head>
+      <script type="application/ld+json">{
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": "Dreame X40 Ultra",
+        "offers": {
+          "@type": "AggregateOffer",
+          "priceCurrency": "VND",
+          "lowPrice": "18900000",
+          "highPrice": "22990000"
+        }
+      }</script>
+    </head><body><h1>Dreame X40 Ultra</h1></body></html>`
+
+    expect(extractPriceFromProductHtml(htmlVnd)).toEqual({
+      price: 18_900_000,
+      regularPrice: 22_990_000,
+      source: 'json-ld',
+    })
+
+    const htmlUsd = `<!doctype html><html><head>
+      <script type="application/ld+json">{
+        "@type": "Product",
+        "offers": { "@type": "Offer", "price": "799", "priceCurrency": "USD" }
+      }</script>
+    </head><body></body></html>`
+
+    expect(extractPriceFromProductHtml(htmlUsd)).toBeNull()
+  })
+
+  it('falls back to product:price:amount / og:price:amount meta tags when JSON-LD is absent', () => {
+    const htmlMeta = `<!doctype html><html><head>
+      <meta property="product:price:currency" content="VND" />
+      <meta property="product:price:amount" content="16.490.000" />
+    </head><body></body></html>`
+
+    expect(extractPriceFromProductHtml(htmlMeta)).toEqual({
+      price: 16_490_000,
+      source: 'meta',
+    })
+
+    const htmlMetaUsd = `<!doctype html><html><head>
+      <meta property="product:price:currency" content="USD" />
+      <meta property="product:price:amount" content="599" />
+    </head><body></body></html>`
+
+    expect(extractPriceFromProductHtml(htmlMetaUsd)).toBeNull()
+  })
+})
+
+describe('searchGoogleShoppingPrices (Organic Search + Direct Page Scrape)', () => {
   it('throws HTTPException(400) when neither D1 SERPER integration nor env.SERPER_API_KEY is configured', async () => {
     const { db } = createTestD1()
     const env = makeEnv(db)
@@ -250,7 +306,7 @@ describe('searchGoogleShoppingPrices', () => {
     ).rejects.toSatisfy((err: unknown) => err instanceof HTTPException && err.status === 400)
   })
 
-  it('reads Serper key from D1 integration, excludes own domain, filters accessories/used/outliers, and computes price suggestions', async () => {
+  it('searches organic results via /search, scrapes live retailer JSON-LD/meta prices, falls back to snippet, skips social/review sites, and excludes own domain', async () => {
     const { db } = createTestD1()
     const env = makeEnv(db)
 
@@ -258,70 +314,93 @@ describe('searchGoogleShoppingPrices', () => {
       env,
       1,
       'SERPER',
-      'Serper.dev Google Shopping',
+      'Serper.dev Search',
       { provider: 'serper', configured: true },
       { apiKey: 'serper-db-secret-key' },
     )
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          shopping: [
-            {
-              title: 'Robot hút bụi Dreame X40 Ultra Chính Hãng',
-              source: 'ihomestore.vn',
-              link: 'https://www.ihomestore.vn/san-pham/dreame-x40-ultra',
-              price: '18.500.000 ₫',
-              imageUrl: 'https://ihomestore.vn/x40.jpg',
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+
+      if (url === 'https://google.serper.dev/search') {
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: 'Robot hút bụi Dreame X40 Ultra Chính Hãng - iHome Store',
+                link: 'https://www.ihomestore.vn/san-pham/dreame-x40-ultra',
+                snippet: 'Giá ưu đãi 18.500.000 ₫ tại iHome Store.',
+              },
+              {
+                title: 'Đánh giá Dreame X40 Ultra sau 1 tháng dùng - YouTube',
+                link: 'https://www.youtube.com/watch?v=abc123',
+                snippet: 'Review chi tiết Dreame X40 Ultra.',
+              },
+              {
+                title: 'Robot hút bụi lau nhà Dreame X40 Ultra | CellphoneS',
+                link: 'https://cellphones.com.vn/robot-dreame-x40-ultra.html',
+                snippet: 'Mua ngay Dreame X40 Ultra chính hãng giá tốt.',
+              },
+              {
+                title: 'Robot hút bụi Dreame X40 Ultra Quốc Tế - Giga Digital',
+                link: 'https://gigadigital.vn/dreame-x40-ultra',
+                snippet: 'Giga Digital phân phối chính hãng.',
+              },
+              {
+                title: 'Dreame X40 Ultra chính hãng VN - Điện Máy Xanh',
+                link: 'https://www.dienmayxanh.com/dreame-x40-ultra',
+                snippet: 'Dreame X40 Ultra giá 21.490.000₫, trả góp 0%.',
+              },
+              {
+                title: 'Khăn lau thay thế cho Dreame X40 Ultra (bộ 4 chiếc)',
+                link: 'https://phukien.vn/khan-lau-x40',
+                snippet: 'Giá 120.000đ.',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+
+      if (url === 'https://cellphones.com.vn/robot-dreame-x40-ultra.html') {
+        return new Response(
+          `<html><head><script type="application/ld+json">${JSON.stringify({
+            '@type': 'Product',
+            name: 'Dreame X40 Ultra',
+            offers: {
+              '@type': 'Offer',
+              priceCurrency: 'VND',
+              price: '18900000',
             },
-            {
-              title: 'Khăn lau thay thế cho Dreame X40 Ultra (bộ 4 chiếc)',
-              source: 'Shopee',
-              link: 'https://shopee.vn/khan-lau-x40',
-              price: '120.000 ₫',
-            },
-            {
-              title: 'Chổi chính chống rối Dreame X40 Ultra',
-              source: 'Lazada',
-              link: 'https://lazada.vn/choi-chinh-x40',
-              price: '350.000 ₫',
-            },
-            {
-              title: 'Dreame X40 Ultra Like new 99% fullbox',
-              source: 'ChoTot',
-              link: 'https://chotot.com/dreame-x40-cu',
-              price: '14.500.000 ₫',
-            },
-            {
-              title: 'Dreame X40 Ultra bản đặc biệt',
-              source: 'PhuKienRe',
-              link: 'https://phukienre.vn/dreame-x40-mini',
-              price: '150.000 ₫',
-            },
-            {
-              title: 'Robot hút bụi lau nhà Dreame X40 Ultra',
-              source: 'CellphoneS',
-              link: 'https://cellphones.com.vn/robot-dreame-x40-ultra.html',
-              price: '18.900.000 ₫',
-              imageUrl: 'https://cdn.cellphones.com.vn/x40.jpg',
-            },
-            {
-              title: 'Robot hút bụi Dreame X40 Ultra Quốc Tế',
-              source: 'Giga Digital',
-              link: 'https://gigadigital.vn/dreame-x40-ultra',
-              price: '19.990.000 ₫',
-            },
-            {
-              title: 'Dreame X40 Ultra chính hãng VN',
-              source: 'DienMayXanh',
-              link: 'https://dienmayxanh.com/dreame-x40-ultra',
-              price: '21.490.000 ₫',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    )
+          })}</script></head><body></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        )
+      }
+
+      if (url === 'https://gigadigital.vn/dreame-x40-ultra') {
+        return new Response(
+          `<html><head>
+            <meta property="product:price:currency" content="VND" />
+            <meta property="product:price:amount" content="19990000" />
+          </head><body></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        )
+      }
+
+      if (url === 'https://www.dienmayxanh.com/dreame-x40-ultra') {
+        // Simulate bot block -> must fall back to Serper snippet price
+        return new Response('Forbidden', { status: 403 })
+      }
+
+      if (url === 'https://phukien.vn/khan-lau-x40') {
+        return new Response('<html><body>Khăn lau 120.000đ</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      }
+
+      return new Response('Not found', { status: 404 })
+    })
 
     const result = await searchGoogleShoppingPrices(env, {
       productName: 'Robot hút bụi Dreame X40 Ultra',
@@ -329,11 +408,12 @@ describe('searchGoogleShoppingPrices', () => {
       useAiFilter: false,
     })
 
-    // Verified Serper API key from D1 was sent
-    expect(fetchSpy).toHaveBeenCalledTimes(1)
-    const [reqUrl, reqInit] = fetchSpy.mock.calls[0]
-    expect(reqUrl).toBe('https://google.serper.dev/shopping')
-    expect((reqInit?.headers as Record<string, string>)['X-API-KEY']).toBe('serper-db-secret-key')
+    const serperCall = fetchSpy.mock.calls.find(([reqUrl]) => reqUrl === 'https://google.serper.dev/search')
+    expect(serperCall).toBeTruthy()
+    expect((serperCall?.[1]?.headers as Record<string, string>)['X-API-KEY']).toBe('serper-db-secret-key')
+
+    // YouTube must never be scraped
+    expect(fetchSpy.mock.calls.some(([reqUrl]) => String(reqUrl).includes('youtube.com'))).toBe(false)
 
     expect(result.ownDomainExcluded).toBe('ihomestore.vn')
     expect(result.lowestValidPrice).toBe(18_900_000)
@@ -341,8 +421,20 @@ describe('searchGoogleShoppingPrices', () => {
     expect(result.suggestedSalePrice).toBe(18_900_000)
     expect(result.suggestedRegularPrice).toBe(21_490_000)
 
-    const included = result.items.filter((i) => i.included)
-    expect(included.map((i) => i.source)).toEqual(['CellphoneS', 'Giga Digital', 'DienMayXanh'])
+    const cellphones = result.items.find((i) => i.source === 'cellphones.com.vn')
+    expect(cellphones?.included).toBe(true)
+    expect(cellphones?.price).toBe(18_900_000)
+    expect(cellphones?.extractionSource).toBe('json-ld')
+
+    const giga = result.items.find((i) => i.source === 'gigadigital.vn')
+    expect(giga?.included).toBe(true)
+    expect(giga?.price).toBe(19_990_000)
+    expect(giga?.extractionSource).toBe('meta')
+
+    const dmx = result.items.find((i) => i.source === 'dienmayxanh.com')
+    expect(dmx?.included).toBe(true)
+    expect(dmx?.price).toBe(21_490_000)
+    expect(dmx?.extractionSource).toBe('snippet')
 
     const ownItem = result.items.find((i) => i.source === 'ihomestore.vn')
     expect(ownItem?.included).toBe(false)
@@ -350,43 +442,35 @@ describe('searchGoogleShoppingPrices', () => {
 
     const accessoryItem = result.items.find((i) => i.title.includes('Khăn lau'))
     expect(accessoryItem?.included).toBe(false)
-
-    const brushItem = result.items.find((i) => i.title.includes('Chổi chính'))
-    expect(brushItem?.included).toBe(false)
-
-    const usedItem = result.items.find((i) => i.title.includes('Like new'))
-    expect(usedItem?.included).toBe(false)
-
-    const outlierItem = result.items.find((i) => i.source === 'PhuKienRe')
-    expect(outlierItem?.included).toBe(false)
-    expect(outlierItem?.excludedReason).toContain('Giá bất thường')
   })
 
   it('falls back to env.SERPER_API_KEY and uses referencePrice for suggestedRegularPrice when higher', async () => {
     const { db } = createTestD1()
     const env = makeEnv(db, { SERPER_API_KEY: 'serper-env-fallback' })
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          shopping: [
-            {
-              title: 'Roborock Q Revo S',
-              source: 'MiVietnam',
-              link: 'https://mivietnam.vn/roborock-q-revo-s',
-              price: '15.490.000 ₫',
-            },
-            {
-              title: 'Roborock Q Revo S Quốc Tế',
-              source: 'Giga Digital',
-              link: 'https://gigadigital.vn/roborock-q-revo-s',
-              price: '16.290.000 ₫',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    )
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://google.serper.dev/search') {
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: 'Roborock Q Revo S - MiVietnam',
+                link: 'https://mivietnam.vn/roborock-q-revo-s',
+                snippet: 'Giá bán 15.490.000 ₫ chính hãng.',
+              },
+              {
+                title: 'Roborock Q Revo S Quốc Tế - Giga Digital',
+                link: 'https://gigadigital.vn/roborock-q-revo-s',
+                snippet: 'Chỉ 16.290.000 ₫ giao nhanh.',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('Forbidden', { status: 403 })
+    })
 
     const result = await searchGoogleShoppingPrices(env, {
       productName: 'Roborock Q Revo S',
@@ -394,9 +478,8 @@ describe('searchGoogleShoppingPrices', () => {
       useAiFilter: false,
     })
 
-    expect(fetchSpy).toHaveBeenCalledTimes(1)
-    const [, reqInit] = fetchSpy.mock.calls[0]
-    expect((reqInit?.headers as Record<string, string>)['X-API-KEY']).toBe('serper-env-fallback')
+    const serperCall = fetchSpy.mock.calls.find(([reqUrl]) => reqUrl === 'https://google.serper.dev/search')
+    expect((serperCall?.[1]?.headers as Record<string, string>)['X-API-KEY']).toBe('serper-env-fallback')
 
     expect(result.lowestValidPrice).toBe(15_490_000)
     expect(result.highestValidPrice).toBe(16_290_000)
@@ -408,33 +491,34 @@ describe('searchGoogleShoppingPrices', () => {
     const { db } = createTestD1()
     const env = makeEnv(db, { SERPER_API_KEY: 'serper-test-key' })
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          shopping: [
-            {
-              title: 'Dreame X40 Ultra Bản Tiêu Chuẩn',
-              source: 'ShopA',
-              link: 'https://shopa.vn/x40',
-              price: '18.000.000 ₫',
-            },
-            {
-              title: 'Dreame X40 Ultra Chính Hãng',
-              source: 'ShopB',
-              link: 'https://shopb.vn/x40',
-              price: '19.000.000 ₫',
-            },
-            {
-              title: 'Dreame X40 Ultra Combo 3 Máy',
-              source: 'ShopC',
-              link: 'https://shopc.vn/x40-combo',
-              price: '50.000.000 ₫',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    )
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://google.serper.dev/search') {
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: 'Dreame X40 Ultra Bản Tiêu Chuẩn',
+                link: 'https://shopa.vn/x40',
+                snippet: 'Giá 18.000.000 ₫.',
+              },
+              {
+                title: 'Dreame X40 Ultra Chính Hãng',
+                link: 'https://shopb.vn/x40',
+                snippet: 'Giá 19.000.000 ₫.',
+              },
+              {
+                title: 'Dreame X40 Ultra Combo 3 Máy',
+                link: 'https://shopc.vn/x40-combo',
+                snippet: 'Giá 50.000.000 ₫.',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('Forbidden', { status: 403 })
+    })
 
     const result = await searchGoogleShoppingPrices(env, {
       productName: 'Dreame X40 Ultra',
@@ -448,37 +532,38 @@ describe('searchGoogleShoppingPrices', () => {
     expect(highOutlier?.excludedReason).toContain('Giá bất thường')
   })
 
-  it('does not falsely exclude lookalike domains (myihome.vn when ownDomain is ihome.vn) and keeps legitimate charging-dock titles', async () => {
+  it('does not falsely exclude lookalike domains (myihome.vn when ownDomain is ihome.vn) and excludes accessory titles', async () => {
     const { db } = createTestD1()
     const env = makeEnv(db, { SERPER_API_KEY: 'serper-test-key' })
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          shopping: [
-            {
-              title: 'Robot hút bụi Dreame X40 Ultra kèm trạm sạc tự động',
-              source: 'myihome.vn',
-              link: 'https://myihome.vn/dreame-x40-ultra',
-              price: '18.900.000 ₫',
-            },
-            {
-              title: 'Robot hút bụi Dreame X40 Ultra',
-              source: 'shop.ihome.vn',
-              link: 'https://shop.ihome.vn/dreame-x40-ultra',
-              price: '18.500.000 ₫',
-            },
-            {
-              title: 'Củ sạc nhanh cho Dreame X40 Ultra',
-              source: 'PhuKienShop',
-              link: 'https://phukienshop.vn/cu-sac-x40',
-              price: '450.000 ₫',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    )
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://google.serper.dev/search') {
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: 'Robot hút bụi Dreame X40 Ultra kèm trạm sạc tự động',
+                link: 'https://myihome.vn/dreame-x40-ultra',
+                snippet: 'Giá bán 18.900.000 ₫.',
+              },
+              {
+                title: 'Robot hút bụi Dreame X40 Ultra',
+                link: 'https://shop.ihome.vn/dreame-x40-ultra',
+                snippet: 'Giá bán 18.500.000 ₫.',
+              },
+              {
+                title: 'Củ sạc nhanh cho Dreame X40 Ultra',
+                link: 'https://phukienshop.vn/cu-sac-x40',
+                snippet: 'Giá bán 450.000 ₫.',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('Forbidden', { status: 403 })
+    })
 
     const result = await searchGoogleShoppingPrices(env, {
       productName: 'Robot hút bụi Dreame X40 Ultra',
@@ -493,7 +578,7 @@ describe('searchGoogleShoppingPrices', () => {
     expect(subdomainOwn?.included).toBe(false)
     expect(subdomainOwn?.excludedReason).toContain('chính bạn')
 
-    const chargerAccessory = result.items.find((i) => i.source === 'PhuKienShop')
+    const chargerAccessory = result.items.find((i) => i.source === 'phukienshop.vn')
     expect(chargerAccessory?.included).toBe(false)
   })
 
@@ -514,5 +599,68 @@ describe('searchGoogleShoppingPrices', () => {
         useAiFilter: false,
       }),
     ).rejects.toSatisfy((err: unknown) => err instanceof HTTPException && err.status === 502)
+  })
+
+  it('runs targeted site: query for per-site preferredDomains and merges results cleanly', async () => {
+    const { db } = createTestD1()
+    const env = makeEnv(db, { SERPER_API_KEY: 'serper-test-key' })
+
+    const serperQueries: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://google.serper.dev/search') {
+        const body = JSON.parse(String(init?.body || '{}')) as { q?: string }
+        const q = String(body.q ?? '')
+        serperQueries.push(q)
+        if (q.includes('site:')) {
+          return new Response(
+            JSON.stringify({
+              organic: [
+                {
+                  title: 'Roborock Qrevo Curv - DailyRieng',
+                  link: 'https://dailyrieng.vn/roborock-qrevo-curv',
+                  snippet: 'Giá chính hãng 17.500.000 ₫.',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: 'Roborock Qrevo Curv - GeneralShop',
+                link: 'https://generalshop.vn/qrevo-curv',
+                snippet: 'Giá 19.000.000 ₫.',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === 'https://dailyrieng.vn/roborock-qrevo-curv') {
+        return new Response(
+          `<html><head><script type="application/ld+json">${JSON.stringify({
+            '@type': 'Product',
+            offers: { '@type': 'Offer', priceCurrency: 'VND', price: '17500000' },
+          })}</script></head><body></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        )
+      }
+      return new Response('Forbidden', { status: 403 })
+    })
+
+    const result = await searchGoogleShoppingPrices(env, {
+      productName: 'Roborock Qrevo Curv',
+      preferredDomains: ['https://www.dailyrieng.vn/'],
+      useAiFilter: false,
+    })
+
+    expect(serperQueries.some((q) => q.includes('site:dailyrieng.vn'))).toBe(true)
+    const configured = result.items.find((i) => i.source === 'dailyrieng.vn')
+    expect(configured?.included).toBe(true)
+    expect(configured?.price).toBe(17_500_000)
+    expect(configured?.extractionSource).toBe('json-ld')
   })
 })

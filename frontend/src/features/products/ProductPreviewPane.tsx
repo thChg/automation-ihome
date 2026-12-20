@@ -2,22 +2,13 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  Code2,
-  Cpu,
   ExternalLink,
-  Eye,
   FileEdit,
-  Globe,
-  Image as ImageIcon,
-  Layers,
   Loader2,
   Package,
-  Plus,
   RefreshCw,
   Save,
   Send,
-  Sparkles,
-  Star,
   Store,
   Trash2,
   WifiOff,
@@ -28,6 +19,7 @@ import { Link } from 'react-router-dom'
 import type {
   ProductDraftDetail,
   ProductPublicationMode,
+  ProductSourceImage,
   ProductSpecItem,
   ProductStockStatus,
   PublishProductDraftInput,
@@ -51,29 +43,41 @@ import {
   SelectTrigger,
   SelectValue,
   Skeleton,
-  Switch,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-  Textarea,
 } from '../../components/ui'
-import { cn, formatDateVi, formatNumber } from '../../lib/utils'
 import {
-  evaluateRankMathPreflight,
+  countRoughWords,
+  formatPriceForInput,
+  parseCommaKeywords,
+  serializeCommaKeywords,
+} from '../../lib/content-helpers'
+import { cn, formatDateVi } from '../../lib/utils'
+import {
   sanitizePreviewHtml,
-  WRITER_META_DESC_MAX,
-  WRITER_META_DESC_MIN,
-  WRITER_SEO_TITLE_MAX,
-  WRITER_SEO_TITLE_MIN,
   type RankMathCheckItem,
 } from '../writer/writer-helpers'
-import { formatVnd, parseVndInput, validateProductPricing } from './product-helpers'
+import {
+  evaluateProductSeoPreflight,
+  formatVnd,
+  parseVndInput,
+  validateProductPricing,
+} from './product-helpers'
 import {
   isProductDraftInProgress,
   PRODUCT_STATUS_META,
   PRODUCT_STOCK_STATUS_OPTIONS,
-} from './useProductsPage'
+} from './product-constants'
+import {
+  makeSpecRowId,
+  normalizeCategoryIdsForCompare,
+  normalizeImagesForCompare,
+  normalizeSpecsForCompare,
+  type EditableSpecRow,
+} from './preview/preview-helpers'
+import { ProductHtmlContentSection } from './preview/ProductHtmlContentSection'
+import { ProductMetaStrip } from './preview/ProductMetaStrip'
+import { ProductPreviewImagesSection } from './preview/ProductPreviewImagesSection'
+import { ProductPreviewSpecsSection } from './preview/ProductPreviewSpecsSection'
+import { ProductSeoMetaSection } from './preview/ProductSeoMetaSection'
 
 export interface ProductPreviewPaneProps {
   draft: ProductDraftDetail | null
@@ -96,120 +100,6 @@ export interface ProductPreviewPaneProps {
   onOpenRegenerate: () => void
   onDelete: (draftId: number) => Promise<boolean>
   onDirtyChange: (dirty: boolean) => void
-}
-
-interface EditableSpecRow {
-  id: string
-  name: string
-  value: string
-}
-
-function makeSpecRowId(index: number): string {
-  return `spec-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`
-}
-
-function formatPriceForInput(amount: number | null | undefined): string {
-  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return ''
-  return Math.round(amount)
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, '.')
-}
-
-function parseCommaKeywords(raw: string): string[] {
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const part of raw.split(',')) {
-    const trimmed = part.normalize('NFC').trim()
-    if (!trimmed) continue
-    const key = trimmed.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    result.push(trimmed)
-  }
-  return result
-}
-
-function serializeCommaKeywords(keywords: string[]): string {
-  return keywords.join(', ')
-}
-
-function countRoughWords(html: string): number {
-  const text = html
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!text) return 0
-  return text.split(' ').length
-}
-
-function stripHtmlText(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .normalize('NFC')
-    .trim()
-}
-
-function normalizeSpecsForCompare(specs: ProductSpecItem[]): string {
-  return JSON.stringify(
-    specs
-      .map((item) => ({ name: item.name.trim(), value: item.value.trim() }))
-      .filter((item) => item.name || item.value),
-  )
-}
-
-function normalizeCategoryIdsForCompare(ids: number[]): string {
-  return JSON.stringify([...ids].sort((a, b) => a - b))
-}
-
-interface ProductMetaStripProps {
-  draft: ProductDraftDetail
-  site: SeoSite | null
-}
-
-function ProductMetaStrip({ draft, site }: ProductMetaStripProps) {
-  const siteLabel = draft.siteName || site?.name || `Site #${draft.siteId}`
-  return (
-    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-      <Badge variant="outline" className="gap-1 text-[11px]">
-        <Globe className="h-3 w-3" />
-        {siteLabel}
-      </Badge>
-
-      {draft.appliedSkills.length === 0 ? (
-        <Badge variant="secondary" className="gap-1 text-[11px]">
-          <Sparkles className="h-3 w-3 opacity-75" />
-          Luật mặc định hệ thống
-        </Badge>
-      ) : (
-        draft.appliedSkills.map((skill) => (
-          <Badge
-            key={skill.id}
-            variant={skill.scope === 'SITE' ? 'default' : 'secondary'}
-            className="gap-1 text-[11px]"
-          >
-            {skill.scope === 'GLOBAL' ? (
-              <Globe className="h-3 w-3 opacity-75" />
-            ) : (
-              <Layers className="h-3 w-3 opacity-75" />
-            )}
-            {skill.name}
-          </Badge>
-        ))
-      )}
-
-      {draft.tokenUsage && (
-        <Badge
-          variant="outline"
-          className="gap-1 font-mono text-[11px]"
-          title={`Prompt: ${formatNumber(draft.tokenUsage.promptTokens)} · Completion: ${formatNumber(draft.tokenUsage.completionTokens)}`}
-        >
-          <Cpu className="h-3 w-3" />
-          {formatNumber(draft.tokenUsage.totalTokens)} token
-        </Badge>
-      )}
-    </div>
-  )
 }
 
 interface ProductPreviewEditorProps {
@@ -268,6 +158,7 @@ function ProductPreviewEditor({
       value: item.value,
     })),
   )
+  const [selectedImages, setSelectedImages] = useState<ProductSourceImage[]>(draft.selectedImages)
   const [insertInlineImages, setInsertInlineImages] = useState(draft.insertInlineImages)
 
   const [publicationMode, setPublicationMode] = useState<ProductPublicationMode>(() =>
@@ -297,6 +188,14 @@ function ProductPreviewEditor({
     [draft.specs],
   )
   const currentSpecsSignature = useMemo(() => normalizeSpecsForCompare(specs), [specs])
+  const initialImagesSignature = useMemo(
+    () => normalizeImagesForCompare(draft.selectedImages),
+    [draft.selectedImages],
+  )
+  const currentImagesSignature = useMemo(
+    () => normalizeImagesForCompare(selectedImages),
+    [selectedImages],
+  )
   const initialCategorySignature = useMemo(
     () => normalizeCategoryIdsForCompare(draft.categoryIds),
     [draft.categoryIds],
@@ -322,10 +221,12 @@ function ProductPreviewEditor({
       shortDescriptionHtml !== draft.shortDescriptionHtml ||
       descriptionHtml !== draft.descriptionHtml ||
       currentSpecsSignature !== initialSpecsSignature ||
+      currentImagesSignature !== initialImagesSignature ||
       insertInlineImages !== draft.insertInlineImages
     )
   }, [
     currentCategorySignature,
+    currentImagesSignature,
     currentSpecsSignature,
     descriptionHtml,
     draft.descriptionHtml,
@@ -342,6 +243,7 @@ function ProductPreviewEditor({
     draft.stockStatus,
     focusKeyword,
     initialCategorySignature,
+    initialImagesSignature,
     initialSecondaryText,
     initialSpecsSignature,
     insertInlineImages,
@@ -361,42 +263,33 @@ function ProductPreviewEditor({
     onDirtyChange(isDirty)
   }, [isDirty, onDirtyChange])
 
-  const preflightChecks = useMemo<RankMathCheckItem[]>(() => {
-    const base = evaluateRankMathPreflight({
-      h1: name,
-      seoTitle,
-      metaDescription,
+  const siteDomain = site?.brandProfile.domain?.trim() || site?.wpSiteUrl?.trim() || ''
+
+  const preflightChecks = useMemo<RankMathCheckItem[]>(
+    () =>
+      evaluateProductSeoPreflight({
+        h1: name,
+        seoTitle,
+        metaDescription,
+        focusKeyword,
+        slug,
+        shortDescriptionHtml,
+        descriptionHtml,
+        siteDomain,
+        images: selectedImages,
+      }),
+    [
+      descriptionHtml,
       focusKeyword,
+      metaDescription,
+      name,
+      selectedImages,
+      seoTitle,
+      shortDescriptionHtml,
+      siteDomain,
       slug,
-    })
-
-    const plainDesc = stripHtmlText(descriptionHtml)
-    const descWords = countRoughWords(descriptionHtml)
-    const kwNormalized = focusKeyword.normalize('NFC').trim().toLowerCase()
-    const descHasKeyword =
-      kwNormalized.length > 0 && plainDesc.toLowerCase().includes(kwNormalized)
-    const descHasH2 = /<h2\b/i.test(descriptionHtml)
-    const descOk = descWords >= 300 && descHasKeyword && descHasH2
-    const descDetail = !plainDesc
-      ? 'Chưa có nội dung mô tả chi tiết'
-      : !descHasKeyword
-        ? `${formatNumber(descWords)} từ — Chưa chứa Focus Keyword trong nội dung`
-        : !descHasH2
-          ? `${formatNumber(descWords)} từ — Nên có ít nhất 1 thẻ tiêu đề H2`
-          : descWords < 300
-            ? `${formatNumber(descWords)} từ (nên từ 300 từ trở lên)`
-            : `${formatNumber(descWords)} từ · Có H2 & Focus Keyword`
-
-    return [
-      ...base,
-      {
-        key: 'description_html',
-        label: 'Mô tả chi tiết chuẩn SEO',
-        ok: descOk,
-        detail: descDetail,
-      },
-    ]
-  }, [descriptionHtml, focusKeyword, metaDescription, name, seoTitle, slug])
+    ],
+  )
 
   const passedCount = preflightChecks.filter((item) => item.ok).length
   const allChecksPassed = passedCount === preflightChecks.length
@@ -452,6 +345,12 @@ function ProductPreviewEditor({
     setSpecs((current) => current.filter((row) => row.id !== id))
   }
 
+  function handleUpdateImageAlt(index: number, nextAlt: string) {
+    setSelectedImages((current) =>
+      current.map((img, idx) => (idx === index ? { ...img, altText: nextAlt } : img)),
+    )
+  }
+
   function buildUpdatePayload(): UpdateProductDraftInput {
     const cleanedSpecs: ProductSpecItem[] = specs
       .map((row) => ({ name: row.name.trim(), value: row.value.trim() }))
@@ -472,6 +371,10 @@ function ProductPreviewEditor({
       shortDescriptionHtml,
       descriptionHtml,
       specs: cleanedSpecs,
+      selectedImages: selectedImages.map((img) => ({
+        ...img,
+        altText: (img.altText ?? '').trim(),
+      })),
       insertInlineImages,
     }
   }
@@ -499,8 +402,6 @@ function ProductPreviewEditor({
     void executePublish('DRAFT')
   }
 
-  const seoTitleLen = seoTitle.normalize('NFC').trim().length
-  const metaDescLen = metaDescription.normalize('NFC').trim().length
 
   return (
     <Card className="overflow-hidden">
@@ -803,390 +704,57 @@ function ProductPreviewEditor({
         </section>
 
         {/* Editable SEO Metadata Fields */}
-        <section className="space-y-3" aria-label="Thông tin SEO Rank Math">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Cấu hình SEO Rank Math
-          </h3>
+        <ProductSeoMetaSection
+          focusKeyword={focusKeyword}
+          slug={slug}
+          seoTitle={seoTitle}
+          secondaryKeywordsText={secondaryKeywordsText}
+          metaDescription={metaDescription}
+          isBusy={isBusy}
+          onFocusKeywordChange={setFocusKeyword}
+          onSlugChange={setSlug}
+          onSeoTitleChange={setSeoTitle}
+          onSecondaryKeywordsChange={setSecondaryKeywordsText}
+          onMetaDescriptionChange={setMetaDescription}
+        />
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="preview-focus-keyword" className="text-xs font-medium">
-                Focus Keyword chính
-              </Label>
-              <Input
-                id="preview-focus-keyword"
-                value={focusKeyword}
-                disabled={isBusy}
-                onChange={(event) => setFocusKeyword(event.target.value)}
-                placeholder="Từ khóa trọng tâm Rank Math"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="preview-slug" className="text-xs font-medium">
-                URL Slug (evergreen)
-              </Label>
-              <Input
-                id="preview-slug"
-                value={slug}
-                disabled={isBusy}
-                onChange={(event) => setSlug(event.target.value)}
-                placeholder="vi-du-ten-san-pham"
-                className="font-mono text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="preview-seo-title" className="text-xs font-medium">
-                  SEO Title (Rank Math)
-                </Label>
-                <span
-                  className={cn(
-                    'font-mono text-[11px]',
-                    seoTitleLen >= WRITER_SEO_TITLE_MIN &&
-                      seoTitleLen <= WRITER_SEO_TITLE_MAX &&
-                      !seoTitle.includes('&')
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400',
-                  )}
-                >
-                  {seoTitleLen}/{WRITER_SEO_TITLE_MIN}–{WRITER_SEO_TITLE_MAX}
-                </span>
-              </div>
-              <Input
-                id="preview-seo-title"
-                value={seoTitle}
-                disabled={isBusy}
-                onChange={(event) => setSeoTitle(event.target.value)}
-                placeholder="Tiêu đề SEO hiển thị trên Google (45–60 ký tự)"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="preview-secondary-keywords" className="text-xs font-medium">
-                  Từ khóa phụ
-                </Label>
-                <span className="text-[11px] text-muted-foreground">Phân cách bằng dấu phẩy</span>
-              </div>
-              <Input
-                id="preview-secondary-keywords"
-                value={secondaryKeywordsText}
-                disabled={isBusy}
-                onChange={(event) => setSecondaryKeywordsText(event.target.value)}
-                placeholder="từ khóa phụ 1, từ khóa phụ 2"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="preview-meta-desc" className="text-xs font-medium">
-                Meta Description
-              </Label>
-              <span
-                className={cn(
-                  'font-mono text-[11px]',
-                  metaDescLen >= WRITER_META_DESC_MIN &&
-                    metaDescLen <= WRITER_META_DESC_MAX &&
-                    !metaDescription.includes('&')
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-amber-600 dark:text-amber-400',
-                )}
-              >
-                {metaDescLen}/{WRITER_META_DESC_MIN}–{WRITER_META_DESC_MAX}
-              </span>
-            </div>
-            <Textarea
-              id="preview-meta-desc"
-              rows={2}
-              value={metaDescription}
-              disabled={isBusy}
-              onChange={(event) => setMetaDescription(event.target.value)}
-              placeholder="Mô tả ngắn hấp dẫn 130–155 ký tự, không chứa ký tự &"
-            />
-          </div>
-        </section>
-
-        {/* Short Description */}
-        <section className="space-y-2" aria-label="Mô tả ngắn sản phẩm">
-          <Tabs
-            value={shortDescTab}
-            onValueChange={(next) => setShortDescTab(next as 'preview' | 'html')}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Mô tả ngắn (Short Description)
-              </Label>
-              <TabsList>
-                <TabsTrigger value="preview" className="gap-1.5 text-xs">
-                  <Eye className="h-3.5 w-3.5" />
-                  Xem trước
-                </TabsTrigger>
-                <TabsTrigger value="html" className="gap-1.5 text-xs">
-                  <Code2 className="h-3.5 w-3.5" />
-                  Chỉnh sửa HTML
-                </TabsTrigger>
-              </TabsList>
-            </div>
-
-            <TabsContent value="preview" className="mt-2">
-              <div className="rounded-lg border border-border bg-background/60 p-4">
-                {sanitizedShortDescHtml.trim() ? (
-                  <div
-                    className={cn(
-                      'text-sm leading-relaxed text-foreground/95',
-                      '[&_p]:my-1.5',
-                      '[&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1',
-                      '[&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-1',
-                      '[&_li]:leading-relaxed',
-                      '[&_strong]:font-semibold',
-                    )}
-                    dangerouslySetInnerHTML={{ __html: sanitizedShortDescHtml }}
-                  />
-                ) : (
-                  <p className="text-xs text-muted-foreground">Chưa có mô tả ngắn.</p>
-                )}
-              </div>
-            </TabsContent>
-
-            <TabsContent value="html" className="mt-2">
-              <Textarea
-                value={shortDescriptionHtml}
-                disabled={isBusy}
-                onChange={(event) => setShortDescriptionHtml(event.target.value)}
-                rows={5}
-                aria-label="HTML mô tả ngắn sản phẩm"
-                className="font-mono text-xs leading-relaxed"
-                placeholder="<ul><li>Điểm nổi bật 1</li><li>Điểm nổi bật 2</li></ul>"
-              />
-            </TabsContent>
-          </Tabs>
-        </section>
-
-        {/* Full Description Tabs */}
-        <section className="space-y-2" aria-label="Mô tả chi tiết sản phẩm">
-          <Tabs
-            value={descTab}
-            onValueChange={(next) => setDescTab(next as 'preview' | 'html')}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <Label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Mô tả chi tiết sản phẩm
-                </Label>
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  ~{formatNumber(descWordCount)} từ · {formatNumber(descriptionHtml.length)} ký tự
-                  HTML
-                </span>
-              </div>
-              <TabsList>
-                <TabsTrigger value="preview" className="gap-1.5 text-xs">
-                  <Eye className="h-3.5 w-3.5" />
-                  Xem trước
-                </TabsTrigger>
-                <TabsTrigger value="html" className="gap-1.5 text-xs">
-                  <Code2 className="h-3.5 w-3.5" />
-                  Chỉnh sửa HTML
-                </TabsTrigger>
-              </TabsList>
-            </div>
-
-            <TabsContent value="preview" className="mt-2">
-              <div className="rounded-lg border border-border bg-background/60 p-5 sm:p-6">
-                {name.trim() && (
-                  <h1 className="mb-4 border-b border-border pb-3 text-xl font-bold leading-tight text-foreground sm:text-2xl">
-                    {name.trim()}
-                  </h1>
-                )}
-
-                {sanitizedDescHtml.trim() ? (
-                  <article
-                    className={cn(
-                      'text-sm leading-relaxed text-foreground/95',
-                      '[&_h2]:mt-6 [&_h2]:mb-2.5 [&_h2]:text-lg [&_h2]:font-bold [&_h2]:text-foreground',
-                      '[&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:text-foreground',
-                      '[&_h4]:mt-3 [&_h4]:mb-1.5 [&_h4]:text-sm [&_h4]:font-semibold [&_h4]:text-foreground',
-                      '[&_p]:my-2.5',
-                      '[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1',
-                      '[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-1',
-                      '[&_li]:leading-relaxed',
-                      '[&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2 hover:[&_a]:opacity-80',
-                      '[&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/60 [&_blockquote]:bg-muted/40 [&_blockquote]:px-3.5 [&_blockquote]:py-2 [&_blockquote]:italic [&_blockquote]:text-muted-foreground',
-                      '[&_table]:my-4 [&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_table]:overflow-x-auto',
-                      '[&_th]:border [&_th]:border-border [&_th]:bg-muted/60 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-semibold',
-                      '[&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_td]:align-top',
-                      '[&_hr]:my-4 [&_hr]:border-border',
-                      '[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs',
-                      '[&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs',
-                    )}
-                    dangerouslySetInnerHTML={{ __html: sanitizedDescHtml }}
-                  />
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    Chưa có nội dung mô tả chi tiết để xem trước.
-                  </p>
-                )}
-              </div>
-            </TabsContent>
-
-            <TabsContent value="html" className="mt-2">
-              <Textarea
-                value={descriptionHtml}
-                disabled={isBusy}
-                onChange={(event) => setDescriptionHtml(event.target.value)}
-                rows={18}
-                aria-label="Nội dung HTML mô tả chi tiết sản phẩm"
-                className="min-h-[380px] font-mono text-xs leading-relaxed"
-                placeholder="<h2>Tổng quan sản phẩm</h2><p>Nội dung mô tả chi tiết...</p>"
-              />
-            </TabsContent>
-          </Tabs>
-        </section>
+        {/* Short & Full Descriptions */}
+        <ProductHtmlContentSection
+          productName={name}
+          shortDescTab={shortDescTab}
+          descTab={descTab}
+          shortDescriptionHtml={shortDescriptionHtml}
+          descriptionHtml={descriptionHtml}
+          sanitizedShortDescHtml={sanitizedShortDescHtml}
+          sanitizedDescHtml={sanitizedDescHtml}
+          descWordCount={descWordCount}
+          isBusy={isBusy}
+          onShortDescTabChange={setShortDescTab}
+          onDescTabChange={setDescTab}
+          onShortDescriptionChange={setShortDescriptionHtml}
+          onDescriptionChange={setDescriptionHtml}
+        />
 
         {/* Editable Technical Specs */}
-        <section className="space-y-2.5" aria-label="Thông số kỹ thuật">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Thông số kỹ thuật ({specs.length})
-            </h3>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isBusy}
-              onClick={handleAddSpecRow}
-              className="h-7 px-2 text-xs"
-            >
-              <Plus className="h-3 w-3" />
-              Thêm thông số
-            </Button>
-          </div>
-
-          {specs.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
-              Chưa có thông số kỹ thuật. Nhấn &ldquo;Thêm thông số&rdquo; để bổ sung bảng thông số
-              cho sản phẩm.
-            </p>
-          ) : (
-            <div className="space-y-2 rounded-lg border border-border bg-muted/15 p-3">
-              {specs.map((row, index) => (
-                <div key={row.id} className="grid grid-cols-[1fr_1.4fr_auto] items-center gap-2">
-                  <Input
-                    value={row.name}
-                    disabled={isBusy}
-                    onChange={(event) => handleUpdateSpecRow(row.id, 'name', event.target.value)}
-                    placeholder="Tên thông số (VD: Lực hút)"
-                    aria-label={`Tên thông số ${index + 1}`}
-                    className="h-8 text-xs"
-                  />
-                  <Input
-                    value={row.value}
-                    disabled={isBusy}
-                    onChange={(event) => handleUpdateSpecRow(row.id, 'value', event.target.value)}
-                    placeholder="Giá trị (VD: 10.000 Pa)"
-                    aria-label={`Giá trị thông số ${index + 1}`}
-                    className="h-8 text-xs"
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    disabled={isBusy}
-                    aria-label={`Xóa thông số ${index + 1}`}
-                    onClick={() => handleRemoveSpecRow(row.id)}
-                    className="text-muted-foreground hover:text-destructive"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <ProductPreviewSpecsSection
+          specs={specs}
+          isBusy={isBusy}
+          onAddSpecRow={handleAddSpecRow}
+          onUpdateSpecRow={handleUpdateSpecRow}
+          onRemoveSpecRow={handleRemoveSpecRow}
+        />
 
         {/* Selected Images Summary & Inline Images Switch */}
-        <section className="space-y-3" aria-label="Hình ảnh sản phẩm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              <ImageIcon className="h-3.5 w-3.5" />
-              Hình ảnh sản phẩm ({draft.selectedImages.length})
-            </h3>
-            <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer">
-              <Switch
-                checked={insertInlineImages}
-                disabled={isBusy}
-                onCheckedChange={setInsertInlineImages}
-              />
-              <span>Tự động chèn ảnh vào giữa các mục H2 khi đăng</span>
-            </label>
-          </div>
-
-          {draft.selectedImages.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
-              Bản nháp chưa có ảnh đính kèm.
-            </p>
-          ) : (
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
-              {draft.selectedImages.map((img, idx) => {
-                const previewSrc = img.wpMediaUrl || img.base64Data || img.sourceUrl || ''
-                const wpMediaId =
-                  img.wpMediaId ??
-                  (img.sourceUrl ? uploadedMediaByUrl.get(img.sourceUrl) : undefined)
-                const isFeatured =
-                  Boolean(img.isFeatured) ||
-                  (draft.featuredImage?.sourceUrl != null &&
-                    img.sourceUrl === draft.featuredImage.sourceUrl)
-
-                return (
-                  <div
-                    key={img.id || `${img.sourceUrl || 'img'}-${idx}`}
-                    className="overflow-hidden rounded-lg border border-border bg-card"
-                  >
-                    <div className="relative aspect-square bg-muted/40">
-                      {previewSrc ? (
-                        <img
-                          src={previewSrc}
-                          alt={img.altText || draft.name}
-                          className="h-full w-full object-cover"
-                          loading="lazy"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-                          <ImageIcon className="h-6 w-6" />
-                        </div>
-                      )}
-                      <div className="absolute top-1.5 left-1.5 flex flex-wrap gap-1">
-                        {isFeatured && (
-                          <Badge variant="default" className="gap-0.5 px-1.5 py-0 text-[10px]">
-                            <Star className="h-2.5 w-2.5 fill-current" />
-                            Ảnh đại diện
-                          </Badge>
-                        )}
-                        {wpMediaId != null && (
-                          <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                            WP #{wpMediaId}
-                          </Badge>
-                        )}
-                      </div>
-                    </div>
-                    {img.altText && (
-                      <p
-                        className="truncate border-t border-border px-2 py-1 text-[10px] text-muted-foreground"
-                        title={img.altText}
-                      >
-                        {img.altText}
-                      </p>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </section>
+        <ProductPreviewImagesSection
+          draft={draft}
+          productName={name}
+          selectedImages={selectedImages}
+          uploadedMediaByUrl={uploadedMediaByUrl}
+          insertInlineImages={insertInlineImages}
+          isBusy={isBusy}
+          onInsertInlineImagesChange={setInsertInlineImages}
+          onUpdateImageAlt={handleUpdateImageAlt}
+        />
 
         {/* WooCommerce disconnected warning */}
         {!wcConnected && (

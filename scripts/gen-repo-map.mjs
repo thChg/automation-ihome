@@ -94,16 +94,10 @@ function listFilesSorted(dirPath, rootDir) {
   return out.sort()
 }
 
-function extractApiRoutes(rootDir) {
-  const apiRel = 'cloudflare/src/api.ts'
-  const apiSource = readIfExists(path.join(rootDir, apiRel))
-  if (!apiSource) return []
-
-  const routes = extractHonoRoutes(apiSource, '', apiRel)
-
+function parseImportMap(source) {
   const importMap = new Map()
   const importRe = /import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g
-  for (const match of apiSource.matchAll(importRe)) {
+  for (const match of source.matchAll(importRe)) {
     const specifiers = match[1].split(',').map((s) => s.trim()).filter(Boolean)
     const target = match[2]
     for (const spec of specifiers) {
@@ -113,21 +107,59 @@ function extractApiRoutes(rootDir) {
       importMap.set(localName, target)
     }
   }
+  return importMap
+}
 
-  const mountRe = /\bapi\.route\(\s*['"]([^'"]+)['"]\s*,\s*([A-Za-z_$][\w$]*)\s*\)/g
-  for (const match of apiSource.matchAll(mountRe)) {
-    const prefix = match[1]
-    const routerVar = match[2]
-    const relImport = importMap.get(routerVar)
+function resolveRouteModulePath(baseDir, relImport) {
+  if (!relImport.startsWith('.')) return null
+  const directTs = path.resolve(baseDir, `${relImport}.ts`)
+  if (fs.existsSync(directTs) && fs.statSync(directTs).isFile()) return directTs
+  const indexTs = path.resolve(baseDir, relImport, 'index.ts')
+  if (fs.existsSync(indexTs) && fs.statSync(indexTs).isFile()) return indexTs
+  return null
+}
+
+function extractMountedRoutes(rootDir, relFile, prefix, visited) {
+  const visitKey = `${relFile}::${prefix}`
+  if (visited.has(visitKey)) return []
+  visited.add(visitKey)
+
+  const absFile = path.join(rootDir, relFile)
+  const source = readIfExists(absFile)
+  if (!source) return []
+
+  const routes = extractHonoRoutes(source, prefix, relFile)
+
+  const routerNames = new Set()
+  const declRe = /\b(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+Hono\b/g
+  for (const match of source.matchAll(declRe)) {
+    routerNames.add(match[1])
+  }
+  if (routerNames.size === 0) return routes
+
+  const importMap = parseImportMap(source)
+  const escapedNames = [...routerNames].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  const mountRe = new RegExp(
+    `\\b(?:${escapedNames})\\.route\\(\\s*['"]([^'"]+)['"]\\s*,\\s*([A-Za-z_$][\\w$]*)\\s*\\)`,
+    'g',
+  )
+  for (const match of source.matchAll(mountRe)) {
+    const subPrefix = match[1]
+    const childVar = match[2]
+    const relImport = importMap.get(childVar)
     if (!relImport) continue
-    const resolved = path.resolve(path.dirname(path.join(rootDir, apiRel)), `${relImport}.ts`)
-    const modSource = readIfExists(resolved)
-    if (!modSource) continue
-    const relFile = path.relative(rootDir, resolved).split(path.sep).join('/')
-    routes.push(...extractHonoRoutes(modSource, prefix, relFile))
+    const resolved = resolveRouteModulePath(path.dirname(absFile), relImport)
+    if (!resolved) continue
+    const childRelFile = path.relative(rootDir, resolved).split(path.sep).join('/')
+    const childPrefix = joinRoutePath(prefix, subPrefix)
+    routes.push(...extractMountedRoutes(rootDir, childRelFile, childPrefix, visited))
   }
 
   return routes
+}
+
+function extractApiRoutes(rootDir) {
+  return extractMountedRoutes(rootDir, 'cloudflare/src/api.ts', '', new Set())
 }
 
 function stripSqlCommentsAndLiterals(sql) {

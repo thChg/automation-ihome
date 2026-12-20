@@ -1,4 +1,4 @@
-import { json, nowIso } from '../db'
+import { json, nowIso } from '../lib/db'
 import {
   createInitialRunProgress,
   getSeoRunStepLabel,

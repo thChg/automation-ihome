@@ -1,4 +1,4 @@
-import type { SeoWorkflowParams } from './seo/types'
+import type { SeoWorkflowParams } from '../seo/types'
 
 export interface CloudflareEnv {
   DB: D1Database

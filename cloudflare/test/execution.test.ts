@@ -10,9 +10,9 @@ vi.mock('cloudflare:workers', () => ({
 }))
 
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers'
-import { SeoArticleWorkflow } from '../src/execution'
-import { encryptCredentials } from '../src/integrations'
-import type { CloudflareEnv } from '../src/types'
+import { SeoArticleWorkflow } from '../src/jobs/execution'
+import { encryptCredentials } from '../src/integrations/service'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 afterEach(() => {

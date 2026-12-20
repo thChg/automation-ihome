@@ -1,4 +1,4 @@
-import { nowIso } from '../db'
+import { nowIso } from '../lib/db'
 
 export const STALE_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000
 

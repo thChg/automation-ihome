@@ -1,6 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
-import { json, serializeRow } from './db'
-import type { CloudflareEnv, JsonRecord } from './types'
+import { json, serializeRow } from '../lib/db'
+import type { CloudflareEnv, JsonRecord } from '../lib/types'
 
 export type IntegrationType = 'GOOGLE' | 'AI' | 'WORDPRESS' | 'ZALO' | 'SERPER'
 

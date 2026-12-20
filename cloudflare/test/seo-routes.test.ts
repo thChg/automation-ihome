@@ -1,10 +1,10 @@
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppEnv } from '../src/auth'
-import { encryptCredentials } from '../src/integrations'
-import { integrationRoutes } from '../src/routes/integrations'
+import type { AppEnv } from '../src/lib/auth'
+import { encryptCredentials } from '../src/integrations/service'
+import { integrationRoutes } from '../src/integrations/routes'
 import { ensureSeoJobForSite, seoRoutes } from '../src/seo/routes'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 afterEach(() => {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  evaluateProductSeoPreflight,
   formatSpecsToText,
   formatVnd,
   getProductStatusLabel,
@@ -200,5 +201,63 @@ describe('getProductStatusLabel', () => {
       assert.equal(typeof label, 'string')
       assert.ok(label.length > 0)
     }
+  })
+})
+
+describe('evaluateProductSeoPreflight', () => {
+  const fillerParagraph = Array.from(
+    { length: 40 },
+    (_, idx) => `Đoạn mô tả thực tế số ${idx + 1} giúp khách hàng dễ hình dung hiệu quả dọn sàn.`,
+  ).join(' ')
+
+  const cleanInput = {
+    h1: 'Robot hút bụi lau nhà Ecovacs DEEBOT T30C Gen 2',
+    seoTitle: 'DEEBOT T30C Gen 2 Chính Hãng: Hút 25.000Pa | iHome Store',
+    metaDescription:
+      'Mua Ecovacs DEEBOT T30C Gen 2 chính hãng tại iHome Store: lực hút 25.000Pa, chống rối ZeroTangle 3.0, trạm OMNI giặt nóng 75°C và giao lắp tận nơi.',
+    focusKeyword: 'DEEBOT T30C Gen 2',
+    slug: 'deebot-t30c-gen-2',
+    shortDescriptionHtml: '<ul><li>Lực hút 25.000Pa</li></ul>',
+    descriptionHtml: [
+      '<p><strong>DEEBOT T30C Gen 2</strong> từ <a href="https://www.ecovacs.com/">Ecovacs</a> phù hợp căn hộ chung cư.</p>',
+      '<!-- wp:rank-math/toc-block --><div class="wp-block-rank-math-toc-block" id="rank-math-toc"><h2>Nội dung chính</h2><ul><li><a href="#tong-quan">Tổng quan</a></li></ul></div><!-- /wp:rank-math/toc-block -->',
+      `<h2 id="tong-quan">Tổng quan DEEBOT T30C Gen 2</h2><p>${fillerParagraph}</p>`,
+      '<p>Xem thêm <a href="https://ihomestore.vn/robot-hut-bui-ecovacs/">danh mục Ecovacs</a> và <a href="https://ihomestore.vn/chinh-sach-bao-hanh/">chính sách bảo hành</a>.</p>',
+    ].join('\n'),
+    siteDomain: 'ihomestore.vn',
+    images: [
+      { altText: 'Robot hút bụi Ecovacs DEEBOT T30C Gen 2 cùng trạm sạc OMNI' },
+      { altText: 'Hệ thống chổi chống rối ZeroTangle 3.0 trên DEEBOT T30C Gen 2' },
+    ],
+  }
+
+  it('passes all Rank Math & editorial checks for a clean product draft', () => {
+    const checks = evaluateProductSeoPreflight(cleanInput)
+    for (const check of checks) {
+      assert.equal(check.ok, true, `Expected check "${check.key}" to pass, got: ${check.detail}`)
+    }
+  })
+
+  it('flags leftover [...] placeholders, missing internal links, short H1, missing TOC, and duplicate image ALTs', () => {
+    const defectiveChecks = evaluateProductSeoPreflight({
+      ...cleanInput,
+      h1: 'DEEBOT T30C Gen 2',
+      descriptionHtml: [
+        `<p><strong>DEEBOT T30C Gen 2</strong> ${fillerParagraph}</p>`,
+        '<h2>Tổng quan</h2><p><em>[Gợi ý ảnh: Robot và trạm OMNI]</em></p>',
+        '<p><a href="#toc">Mục lục</a> <a href="tel:0905663883">Gọi ngay</a></p>',
+      ].join('\n'),
+      images: [
+        { altText: 'DEEBOT T30C Gen 2' },
+        { altText: 'DEEBOT T30C Gen 2' },
+      ],
+    })
+
+    const byKey = new Map(defectiveChecks.map((c) => [c.key, c]))
+    assert.equal(byKey.get('focus_keyword_in_h1')?.ok, false, 'Bare 3-4 token model H1 should warn')
+    assert.equal(byKey.get('no_placeholders')?.ok, false, 'Must detect [Gợi ý ảnh...] placeholder')
+    assert.equal(byKey.get('internal_links')?.ok, false, '#toc and tel: must not count as internal links')
+    assert.equal(byKey.get('description_html')?.ok, false, 'Missing Rank Math TOC should fail description check')
+    assert.equal(byKey.get('image_alts')?.ok, false, 'Duplicate image ALTs should fail')
   })
 })

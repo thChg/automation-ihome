@@ -1,9 +1,9 @@
 import { HTTPException } from 'hono/http-exception'
-import { requestAiChatJson } from '../ai-client'
+import { requestAiChatJson } from '../lib/ai-client'
 import { compileSeoAuditPrompt } from '../skills/compiler'
 import { assertWithinHardSkillLimit, resolveSkillBundle } from '../skills/resolver'
 import type { CompiledPromptResult, ResolvedSkillBundle, SkillOverride } from '../skills/types'
-import type { CloudflareEnv } from '../types'
+import type { CloudflareEnv } from '../lib/types'
 import type { SeoBrandProfile } from './sites'
 import type { SeoActionScope, SeoAiProposal, SeoIssueType, SeoWpSnapshot } from './types'
 

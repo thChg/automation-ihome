@@ -1,11 +1,11 @@
 import { api } from './api'
-import { consumeZaloQueue } from './queue'
-import { runScheduler } from './scheduler'
-import { SeoArticleWorkflow } from './execution'
+import { consumeZaloQueue } from './integrations/queue'
+import { runScheduler } from './jobs/scheduler'
+import { SeoArticleWorkflow } from './jobs/execution'
 import { SeoOptimizationRunWorkflow } from './seo/workflow'
 import { SeoDraftWorkflow } from './writer/workflow'
 import { WcProductWorkflow } from './products/workflow'
-import type { CloudflareEnv } from './types'
+import type { CloudflareEnv } from './lib/types'
 
 const worker = {
   async fetch(request: Request, env: CloudflareEnv, context: ExecutionContext): Promise<Response> {

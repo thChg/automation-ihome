@@ -26,7 +26,7 @@ export function asRecord(value: unknown): JsonRecord {
   return value as JsonRecord
 }
 
-export { encodeBase64Url } from './integrations'
+export { encodeBase64Url } from '../integrations/service'
 
 export function parseDbJson<T>(value: string): T {
   return JSON.parse(value) as T

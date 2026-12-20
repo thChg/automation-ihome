@@ -1,6 +1,6 @@
-import { calculateNextExecution } from './schedule'
-import { dispatchExecution } from './queue'
-import type { CloudflareEnv } from './types'
+import { calculateNextExecution } from '../lib/schedule'
+import { dispatchExecution } from '../integrations/queue'
+import type { CloudflareEnv } from '../lib/types'
 
 interface DueJob {
   id: number

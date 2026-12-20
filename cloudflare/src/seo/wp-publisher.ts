@@ -29,8 +29,10 @@ export interface PublishArticleToWordPressParams {
   seoKeywords: string[]
   contentHtml: string
   slug: string
-  publicationMode: 'DRAFT' | 'PUBLISH'
+  publicationMode: 'DRAFT' | 'PUBLISH' | 'FUTURE'
+  scheduledAt?: string | null
   existingWpPostId?: number | null
+  featuredMediaId?: number | null
   conflictMode: 'CONFLICT_409' | 'UPSERT_BY_SLUG'
 }
 
@@ -230,12 +232,33 @@ export async function publishArticleToWordPress(
     }
   }
 
-  const postBody = {
+  const wpStatus =
+    params.publicationMode === 'PUBLISH'
+      ? 'publish'
+      : params.publicationMode === 'FUTURE'
+        ? 'future'
+        : 'draft'
+
+  const postBody: Record<string, unknown> = {
     title: postTitle,
     content: params.contentHtml,
     excerpt: cleanExcerpt,
     slug,
-    status: params.publicationMode === 'PUBLISH' ? 'publish' : 'draft',
+    status: wpStatus,
+  }
+  if (params.publicationMode === 'FUTURE' && params.scheduledAt) {
+    // WordPress REST API expects GMT ISO timestamp without trailing 'Z' when setting date_gmt
+    const date = new Date(params.scheduledAt)
+    if (!Number.isNaN(date.getTime())) {
+      postBody.date_gmt = date.toISOString().replace(/\.\d{3}Z$/, '')
+    }
+  }
+  if (
+    typeof params.featuredMediaId === 'number' &&
+    Number.isSafeInteger(params.featuredMediaId) &&
+    params.featuredMediaId > 0
+  ) {
+    postBody.featured_media = params.featuredMediaId
   }
 
   const targetUrl = targetPostId ? `${postsUrl}/${targetPostId}` : postsUrl

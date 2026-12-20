@@ -1,7 +1,17 @@
 import { HTTPException } from 'hono/http-exception'
-import { requestAiChatJson } from '../ai-client'
-import { integrationCredentials } from '../integrations'
-import type { CloudflareEnv } from '../types'
+import { requestAiChatJson } from '../lib/ai-client'
+import { integrationCredentials } from '../integrations/service'
+import type { CloudflareEnv } from '../lib/types'
+import { fetchSafeExternalResponse } from '../lib/safe-fetch'
+import {
+  extractPriceFromProductHtml,
+  extractVndPriceFromSnippet,
+  parseVndPrice,
+} from './pricing-parser'
+import type { ExtractedProductPrice, PriceExtractionSource } from './pricing-parser'
+
+export { extractPriceFromProductHtml, extractVndPriceFromSnippet, parseVndPrice }
+export type { ExtractedProductPrice, PriceExtractionSource }
 
 export interface CompetitorPriceItem {
   id: string
@@ -10,7 +20,9 @@ export interface CompetitorPriceItem {
   link: string
   price: number
   rawPrice: string
+  regularPrice?: number
   thumbnail?: string
+  extractionSource?: PriceExtractionSource
   included: boolean
   excludedReason?: string
 }
@@ -25,6 +37,62 @@ export interface CompetitorPriceScanResult {
   suggestedSalePrice: number | null
   warnings: string[]
 }
+
+const MAX_RETAILER_HTML_BYTES = 1_500_000
+const RETAILER_FETCH_TIMEOUT_MS = 6_000
+const MAX_RETAILER_PAGES_TO_SCRAPE = 8
+
+const NON_RETAIL_DOMAINS = [
+  'youtube.com',
+  'youtu.be',
+  'facebook.com',
+  'fb.com',
+  'instagram.com',
+  'tiktok.com',
+  'threads.net',
+  'x.com',
+  'twitter.com',
+  'pinterest.com',
+  'reddit.com',
+  'tinhte.vn',
+  'vnexpress.net',
+  'genk.vn',
+  'zingnews.vn',
+  'dantri.com.vn',
+  'thanhnien.vn',
+  'tuoitre.vn',
+  'vietnamnet.vn',
+  'kenh14.vn',
+  'voz.vn',
+  'quora.com',
+  'wikipedia.org',
+] as const
+
+const PREFERRED_VN_RETAIL_DOMAINS = [
+  'cellphones.com.vn',
+  'gigadigital.vn',
+  'dienmayxanh.com',
+  'fptshop.com.vn',
+  'mihanoi.vn',
+  'mivietnam.vn',
+  'vietnamrobotics.vn',
+  'ecovacs.vn',
+  'ecovacsvietnam.vn',
+  'roborock.com.vn',
+  'roborockvietnam.vn',
+  'dreametech.com.vn',
+  'dreamevietnam.vn',
+  'tineco.com.vn',
+  'senbot.vn',
+  'robothutbuithongminh.com',
+  'digihouse.vn',
+  'pico.vn',
+  'nguyenkim.com',
+  'mediamart.vn',
+  'hc.com.vn',
+  'hoanghamobile.com',
+  'thegioididong.com',
+] as const
 
 const ACCESSORY_KEYWORDS = [
   'phụ kiện',
@@ -66,74 +134,6 @@ const RENTAL_DEPOSIT_KEYWORDS = [
   'trả góp từ',
 ] as const
 
-export function parseVndPrice(raw: unknown): number | null {
-  if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null
-  }
-  if (typeof raw !== 'string') return null
-
-  const normalized = raw.normalize('NFC').trim().toLowerCase()
-  if (!normalized) return null
-
-  // Reject negative values explicitly
-  if (/^\s*-|-\s*\d/.test(normalized)) return null
-
-  // Handle Vietnamese million shorthand: "18.9 triệu", "18,9tr"
-  const millionMatch = /^(\d+(?:[.,]\d{1,3})?)\s*(?:triệu|trieu|tr)(?:\s*(?:vnđ|vnd|đồng|₫|đ))?$/u.exec(normalized)
-  if (millionMatch) {
-    const val = Number(millionMatch[1].replace(',', '.'))
-    if (Number.isFinite(val) && val > 0) {
-      return Math.round(val * 1_000_000)
-    }
-    return null
-  }
-
-  // Strip currency labels
-  const stripped = normalized
-    .replace(/vnđ|vnd|đồng|₫|đ/gu, ' ')
-    .replace(/(?<=\d)\s*d\b/gu, ' ')
-    .trim()
-
-  if (!stripped || !/^\d[\d.,\s]*$/.test(stripped)) return null
-
-  const compact = stripped.replace(/\s+/g, '')
-  let numericStr = compact
-
-  const hasDot = compact.includes('.')
-  const hasComma = compact.includes(',')
-
-  if (hasDot && hasComma) {
-    const lastDot = compact.lastIndexOf('.')
-    const lastComma = compact.lastIndexOf(',')
-    if (lastComma > lastDot && compact.length - lastComma - 1 <= 2) {
-      // European / VN decimal: 18.900.000,00
-      numericStr = compact.replaceAll('.', '').replace(',', '.')
-    } else if (lastDot > lastComma && compact.length - lastDot - 1 <= 2) {
-      // US decimal: 18,900,000.00
-      numericStr = compact.replaceAll(',', '')
-    } else {
-      numericStr = compact.replace(/[.,]/g, '')
-    }
-  } else if (hasDot) {
-    const parts = compact.split('.')
-    if (parts.length === 2 && parts[1].length >= 1 && parts[1].length <= 2) {
-      numericStr = compact
-    } else {
-      numericStr = compact.replaceAll('.', '')
-    }
-  } else if (hasComma) {
-    const parts = compact.split(',')
-    if (parts.length === 2 && parts[1].length >= 1 && parts[1].length <= 2) {
-      numericStr = compact.replace(',', '.')
-    } else {
-      numericStr = compact.replaceAll(',', '')
-    }
-  }
-
-  const parsed = Number(numericStr)
-  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null
-}
-
 function normalizeDomain(raw?: string | null): string | null {
   const trimmed = typeof raw === 'string' ? raw.trim() : ''
   if (!trimmed) return null
@@ -152,6 +152,10 @@ function normalizeDomain(raw?: string | null): string | null {
       .replace(/\.+$/, '')
     return cleaned || null
   }
+}
+
+function hostMatchesList(host: string, list: readonly string[]): boolean {
+  return list.some((domain) => host === domain || host.endsWith(`.${domain}`))
 }
 
 function matchesOwnDomain(link: string, source: string, ownDomain: string): boolean {
@@ -218,13 +222,12 @@ async function resolveSerperApiKey(env: CloudflareEnv): Promise<string | null> {
   return fromEnv || null
 }
 
-interface SerperShoppingEntry {
+interface SerperOrganicEntry {
   title?: unknown
-  source?: unknown
   link?: unknown
+  snippet?: unknown
+  priceRange?: unknown
   price?: unknown
-  imageUrl?: unknown
-  thumbnail?: unknown
 }
 
 export async function searchGoogleShoppingPrices(
@@ -232,6 +235,7 @@ export async function searchGoogleShoppingPrices(
   params: {
     productName: string
     ownDomain?: string | null
+    preferredDomains?: string[]
     referencePrice?: number | null
     useAiFilter?: boolean
   },
@@ -248,78 +252,211 @@ export async function searchGoogleShoppingPrices(
     })
   }
 
-  let response: Response
-  try {
-    response = await fetch('https://google.serper.dev/shopping', {
-      method: 'POST',
-      headers: {
-        'X-API-KEY': apiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        q: query,
-        gl: 'vn',
-        hl: 'vi',
-        num: 20,
-      }),
-      signal: AbortSignal.timeout(15_000),
-    })
-  } catch {
-    throw new HTTPException(502, {
-      message: 'Không thể kết nối tới Serper.dev Google Shopping. Vui lòng thử lại sau.',
-    })
-  }
+  const configuredPreferredDomains = Array.from(
+    new Set(
+      (params.preferredDomains ?? [])
+        .map((d) => normalizeDomain(d))
+        .filter((d): d is string => Boolean(d)),
+    ),
+  )
+  const effectivePreferredDomains =
+    configuredPreferredDomains.length > 0
+      ? configuredPreferredDomains
+      : PREFERRED_VN_RETAIL_DOMAINS
 
-  if (!response.ok) {
-    if (response.status === 401 || response.status === 403) {
-      throw new HTTPException(400, {
-        message: 'Serper API Key không hợp lệ hoặc đã hết hạn mức truy vấn.',
+  const runSerperSearch = async (searchQuery: string): Promise<SerperOrganicEntry[]> => {
+    let response: Response
+    try {
+      response = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        headers: {
+          'X-API-KEY': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          q: searchQuery,
+          gl: 'vn',
+          hl: 'vi',
+          num: 15,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch {
+      throw new HTTPException(502, {
+        message: 'Không thể kết nối tới Serper.dev Search API. Vui lòng thử lại sau.',
       })
     }
-    throw new HTTPException(502, {
-      message: `Serper.dev Google Shopping trả về lỗi HTTP ${response.status}.`,
-    })
+
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        throw new HTTPException(400, {
+          message: 'Serper API Key không hợp lệ hoặc đã hết hạn mức truy vấn.',
+        })
+      }
+      throw new HTTPException(502, {
+        message: `Serper.dev Search API trả về lỗi HTTP ${response.status}.`,
+      })
+    }
+
+    let payload: { organic?: SerperOrganicEntry[] } | null
+    try {
+      payload = (await response.json()) as { organic?: SerperOrganicEntry[] } | null
+    } catch {
+      throw new HTTPException(502, {
+        message: 'Phản hồi từ Serper.dev Search API không đúng định dạng JSON.',
+      })
+    }
+    return Array.isArray(payload?.organic) ? payload.organic : []
   }
 
-  let payload: { shopping?: SerperShoppingEntry[] } | null
-  try {
-    payload = (await response.json()) as { shopping?: SerperShoppingEntry[] } | null
-  } catch {
-    throw new HTTPException(502, {
-      message: 'Phản hồi từ Serper.dev Google Shopping không đúng định dạng JSON.',
-    })
+  const broadPromise = runSerperSearch(`${query} giá`)
+  const targetedSiteQuery =
+    configuredPreferredDomains.length > 0
+      ? `${query} (${configuredPreferredDomains
+          .slice(0, 8)
+          .map((d) => `site:${d}`)
+          .join(' OR ')})`
+      : null
+
+  let rawOrganic: SerperOrganicEntry[]
+  if (targetedSiteQuery) {
+    const [broadResult, targetedResult] = await Promise.allSettled([
+      broadPromise,
+      runSerperSearch(targetedSiteQuery),
+    ])
+    if (broadResult.status === 'rejected' && targetedResult.status === 'rejected') {
+      throw broadResult.reason
+    }
+    const targetedItems = targetedResult.status === 'fulfilled' ? targetedResult.value : []
+    const broadItems = broadResult.status === 'fulfilled' ? broadResult.value : []
+    // Prioritize configured competitor domains first when merging
+    rawOrganic = [...targetedItems, ...broadItems]
+  } else {
+    rawOrganic = await broadPromise
   }
-  const rawList = Array.isArray(payload?.shopping) ? payload.shopping : []
 
   const ownDomainExcluded = normalizeDomain(params.ownDomain)
   const queryNorm = query.normalize('NFC').toLowerCase()
   const warnings: string[] = []
-  const items: CompetitorPriceItem[] = []
 
-  for (let i = 0; i < rawList.length; i += 1) {
-    const entry = rawList[i]
-    const rawPrice = entry?.price != null ? String(entry.price).trim() : ''
-    const price = parseVndPrice(entry?.price)
-    if (price === null) continue
+  interface CandidateEntry {
+    title: string
+    link: string
+    host: string
+    snippet: string
+    serperPriceRaw: string
+    isOwn: boolean
+    preferredRank: number
+  }
+
+  const candidates: CandidateEntry[] = []
+  const seenHosts = new Set<string>()
+
+  for (const entry of rawOrganic) {
+    const link = typeof entry?.link === 'string' ? entry.link.trim() : ''
+    if (!link) continue
+    const host = normalizeDomain(link)
+    if (!host) continue
+    if (hostMatchesList(host, NON_RETAIL_DOMAINS)) continue
 
     const title = typeof entry?.title === 'string' ? entry.title.trim() : ''
-    const source = typeof entry?.source === 'string' ? entry.source.trim() : ''
-    const link = typeof entry?.link === 'string' ? entry.link.trim() : ''
-    const thumbnailRaw =
-      typeof entry?.imageUrl === 'string' && entry.imageUrl.trim()
-        ? entry.imageUrl.trim()
-        : typeof entry?.thumbnail === 'string' && entry.thumbnail.trim()
-          ? entry.thumbnail.trim()
-          : undefined
+    const snippet = typeof entry?.snippet === 'string' ? entry.snippet.trim() : ''
+    const serperPriceRaw =
+      typeof entry?.price === 'string'
+        ? entry.price.trim()
+        : typeof entry?.priceRange === 'string'
+          ? entry.priceRange.trim()
+          : ''
+
+    const isOwn = Boolean(ownDomainExcluded && matchesOwnDomain(link, host, ownDomainExcluded))
+    if (!isOwn && seenHosts.has(host)) continue
+    if (!isOwn) seenHosts.add(host)
+
+    const preferredRank = hostMatchesList(host, effectivePreferredDomains) ? 0 : 1
+    candidates.push({
+      title: title || host,
+      link,
+      host,
+      snippet,
+      serperPriceRaw,
+      isOwn,
+      preferredRank,
+    })
+  }
+
+  // Prioritize known VN retail domains before scraping (keeps total latency low on Workers)
+  const nonOwnToScrape = candidates
+    .filter((c) => !c.isOwn)
+    .sort((a, b) => a.preferredRank - b.preferredRank)
+    .slice(0, MAX_RETAILER_PAGES_TO_SCRAPE)
+
+  const scrapedPriceByLink = new Map<string, ExtractedProductPrice>()
+  const scrapeResults = await Promise.allSettled(
+    nonOwnToScrape.map(async (candidate) => {
+      const fetched = await fetchSafeExternalResponse(candidate.link, {
+        maxBytes: MAX_RETAILER_HTML_BYTES,
+        timeoutMs: RETAILER_FETCH_TIMEOUT_MS,
+        label: `trang bán ${candidate.host}`,
+        headers: {
+          accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+          'accept-language': 'vi-VN,vi;q=0.9,en;q=0.8',
+          'user-agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        },
+      })
+      const html = new TextDecoder('utf-8').decode(fetched.bytes)
+      const extracted = extractPriceFromProductHtml(html)
+      return { link: candidate.link, extracted }
+    }),
+  )
+
+  let blockedOrFailedScrapes = 0
+  for (const res of scrapeResults) {
+    if (res.status === 'fulfilled' && res.value.extracted) {
+      scrapedPriceByLink.set(res.value.link, res.value.extracted)
+    } else if (res.status === 'rejected') {
+      blockedOrFailedScrapes += 1
+    }
+  }
+
+  const items: CompetitorPriceItem[] = []
+  let idxCounter = 0
+
+  for (const candidate of candidates) {
+    const scraped = scrapedPriceByLink.get(candidate.link)
+    let price: number | null = null
+    let rawPrice = ''
+    let regularPrice: number | undefined
+    let extractionSource: PriceExtractionSource | undefined
+
+    if (scraped) {
+      price = scraped.price
+      rawPrice = String(scraped.price)
+      regularPrice = scraped.regularPrice
+      extractionSource = scraped.source
+    } else {
+      const snippetMatch =
+        extractVndPriceFromSnippet(candidate.serperPriceRaw) ??
+        extractVndPriceFromSnippet(candidate.snippet) ??
+        extractVndPriceFromSnippet(candidate.title)
+      if (snippetMatch) {
+        price = snippetMatch.price
+        rawPrice = snippetMatch.rawPrice
+        extractionSource = 'snippet'
+      }
+    }
+
+    if (price === null) continue
+    idxCounter += 1
 
     let included = true
     let excludedReason: string | undefined
 
-    if (ownDomainExcluded && matchesOwnDomain(link, source, ownDomainExcluded)) {
+    if (candidate.isOwn) {
       included = false
       excludedReason = 'Cửa hàng của chính bạn'
     } else {
-      const heuristicReason = matchHeuristicExclusion(title, queryNorm)
+      const heuristicReason = matchHeuristicExclusion(candidate.title, queryNorm)
       if (heuristicReason) {
         included = false
         excludedReason = heuristicReason
@@ -327,16 +464,27 @@ export async function searchGoogleShoppingPrices(
     }
 
     items.push({
-      id: `shop-${i + 1}`,
-      title: title || source || query,
-      source: source || normalizeDomain(link) || 'Google Shopping',
-      link,
+      id: `shop-${idxCounter}`,
+      title: candidate.title,
+      source: candidate.host,
+      link: candidate.link,
       price,
-      rawPrice: rawPrice || String(price),
-      ...(thumbnailRaw ? { thumbnail: thumbnailRaw } : {}),
+      rawPrice,
+      ...(regularPrice !== undefined ? { regularPrice } : {}),
+      ...(extractionSource ? { extractionSource } : {}),
       included,
       ...(excludedReason ? { excludedReason } : {}),
     })
+  }
+
+  if (blockedOrFailedScrapes > 0 && items.length === 0) {
+    warnings.push(
+      `Có ${blockedOrFailedScrapes} trang bán hàng chặn truy cập tự động hoặc chưa trả về giá. Bạn có thể tự mở link hoặc nhập giá thủ công.`,
+    )
+  } else if (items.length === 0) {
+    warnings.push(
+      'Chưa tìm thấy trang bán nào có giá VNĐ rõ ràng cho sản phẩm này. Hãy thử rút gọn tên model rồi quét lại.',
+    )
   }
 
   // Statistical outlier guard
@@ -359,7 +507,6 @@ export async function searchGoogleShoppingPrices(
         : Math.round((sortedPrices[mid - 1] + sortedPrices[mid]) / 2)
 
     if (sortedPrices.length >= 4 && sortedPrices[0] < median * 0.45) {
-      // Skewed low with enough samples (likely an accessory slipped past keywords): use 75th percentile
       anchorPrice = sortedPrices[Math.ceil(sortedPrices.length * 0.75) - 1]
     } else {
       anchorPrice = median
@@ -423,9 +570,18 @@ export async function searchGoogleShoppingPrices(
     }
   }
 
-  // Sort by included DESC, then price ASC
+  // Sort by included DESC, then verified page price before snippet, then price ASC
+  const sourceOrder: Record<PriceExtractionSource, number> = {
+    'json-ld': 0,
+    meta: 1,
+    shopping: 2,
+    snippet: 3,
+  }
   items.sort((a, b) => {
     if (a.included !== b.included) return a.included ? -1 : 1
+    const aOrder = a.extractionSource ? sourceOrder[a.extractionSource] : 4
+    const bOrder = b.extractionSource ? sourceOrder[b.extractionSource] : 4
+    if (aOrder !== bOrder) return aOrder - bOrder
     return a.price - b.price
   })
 

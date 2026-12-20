@@ -1,9 +1,9 @@
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import type { AppEnv } from '../auth'
-import { json, nowIso, serializeRow } from '../db'
-import { encodeBase64Url, parseDbJson, readJson, requiredString } from '../http'
-import { googleAccessToken, integrationCredentials, saveIntegration, saveRotatedCredentials } from '../integrations'
+import type { AppEnv } from '../lib/auth'
+import { json, nowIso, serializeRow } from '../lib/db'
+import { encodeBase64Url, parseDbJson, readJson, requiredString } from '../lib/http'
+import { googleAccessToken, integrationCredentials, saveIntegration, saveRotatedCredentials } from './service'
 import { listGscSites } from '../seo/gsc'
 import {
   ensureDefaultSeoSite,
@@ -14,8 +14,8 @@ import {
   type SeoSiteRecord,
 } from '../seo/sites'
 import { verifyWordPressConnection } from '../seo/wp-adapter'
-import type { CloudflareEnv, JsonRecord } from '../types'
-import { sendZaloGroupTextMessage } from '../zalo'
+import type { CloudflareEnv, JsonRecord } from '../lib/types'
+import { sendZaloGroupTextMessage } from './zalo'
 
 export const integrationRoutes = new Hono<AppEnv>()
 

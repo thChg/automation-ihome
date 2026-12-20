@@ -11,12 +11,12 @@ vi.mock('cloudflare:workers', () => ({
 
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers'
 import { api } from '../src/api'
-import { createSessionToken, SESSION_COOKIE } from '../src/auth'
-import { encryptCredentials } from '../src/integrations'
+import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth'
+import { encryptCredentials } from '../src/integrations/service'
 import type { WcProductDraftDetail, WcProductDraftListItem } from '../src/products/types'
 import { WcProductWorkflow } from '../src/products/workflow'
 import { createSkill } from '../src/skills/service'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 afterEach(() => {
@@ -189,39 +189,48 @@ describe('WooCommerce Products API & WcProductWorkflow', () => {
     expect(body.images[0]?.url).toBe('https://cdn.vendor.vn/qrevo-curv.jpg')
   })
 
-  it('POST /scan-prices auto-derives ownDomain from siteId and filters own store', async () => {
+  it('POST /scan-prices auto-derives ownDomain from siteId, scrapes organic retailer pages, and filters own store', async () => {
     const { authedRequest } = await setupProductsTest()
 
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input)
-        if (url.includes('google.serper.dev/shopping')) {
+        if (url.includes('google.serper.dev/search')) {
           return new Response(
             JSON.stringify({
-              shopping: [
+              organic: [
                 {
-                  title: 'Robot hút bụi Roborock Qrevo Curv',
-                  source: 'iHome Store',
+                  title: 'Robot hút bụi Roborock Qrevo Curv | iHome Store',
                   link: 'https://ihomestore.vn/san-pham/roborock-qrevo-curv',
-                  price: '17.900.000 ₫',
+                  snippet: 'Giá 17.900.000 ₫ tại iHome Store.',
                 },
                 {
-                  title: 'Robot hút bụi Roborock Qrevo Curv Chính Hãng',
-                  source: 'CellphoneS',
+                  title: 'Robot hút bụi Roborock Qrevo Curv Chính Hãng | CellphoneS',
                   link: 'https://cellphones.com.vn/roborock-qrevo-curv',
-                  price: '18.500.000 ₫',
+                  snippet: 'Mua chính hãng giá tốt.',
                 },
                 {
-                  title: 'Robot hút bụi Roborock Qrevo Curv Bản Quốc Tế',
-                  source: 'Giga Digital',
+                  title: 'Robot hút bụi Roborock Qrevo Curv Bản Quốc Tế | Giga Digital',
                   link: 'https://gigadigital.vn/roborock-qrevo-curv',
-                  price: '19.200.000 ₫',
+                  snippet: 'Giga Digital bán giá 19.200.000 ₫.',
                 },
               ],
             }),
             { status: 200, headers: { 'content-type': 'application/json' } },
           )
+        }
+        if (url === 'https://cellphones.com.vn/roborock-qrevo-curv') {
+          return new Response(
+            `<html><head><script type="application/ld+json">${JSON.stringify({
+              '@type': 'Product',
+              offers: { '@type': 'Offer', priceCurrency: 'VND', price: '18500000' },
+            })}</script></head><body></body></html>`,
+            { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+          )
+        }
+        if (url === 'https://gigadigital.vn/roborock-qrevo-curv') {
+          return new Response('Forbidden', { status: 403 })
         }
         // AI price filter mock
         return new Response(
@@ -247,14 +256,17 @@ describe('WooCommerce Products API & WcProductWorkflow', () => {
       lowestValidPrice: number | null
       suggestedRegularPrice: number | null
       suggestedSalePrice: number | null
-      items: Array<{ source: string; included: boolean }>
+      items: Array<{ source: string; included: boolean; link: string; extractionSource?: string }>
     }
     expect(body.ownDomainExcluded).toBe('ihomestore.vn')
     expect(body.lowestValidPrice).toBe(18_500_000)
     expect(body.suggestedSalePrice).toBe(18_500_000)
     expect(body.suggestedRegularPrice).toBe(19_200_000)
-    const ownItem = body.items.find((i) => i.source === 'iHome Store')
+    const ownItem = body.items.find((i) => i.source === 'ihomestore.vn')
     expect(ownItem?.included).toBe(false)
+    const cellphonesItem = body.items.find((i) => i.source === 'cellphones.com.vn')
+    expect(cellphonesItem?.extractionSource).toBe('json-ld')
+    expect(cellphonesItem?.link).toBe('https://cellphones.com.vn/roborock-qrevo-curv')
   })
 
   it('POST /drafts creates draft, triggers WcProductWorkflow, rejects archived site (404) & >80k skill limit (400)', async () => {
@@ -412,7 +424,8 @@ describe('WooCommerce Products API & WcProductWorkflow', () => {
     expect(detail.seoTitle).not.toContain('&')
     expect(detail.metaDescription).not.toContain('&')
     expect(detail.slug).toBe('roborock-qrevo-curv')
-    expect(detail.tokenUsage?.totalTokens).toBe(900)
+    // Initial thin draft (900 tokens) triggers Rank Math QA Gate auto-repair pass (+900 tokens = 1800)
+    expect(detail.tokenUsage?.totalTokens).toBe(1800)
 
     // Test AI failure marks draft FAILED
     const createRes2 = await authedRequest('/api/automation/products/drafts', {
@@ -440,6 +453,187 @@ describe('WooCommerce Products API & WcProductWorkflow', () => {
     const failedDetail = (await failedRes.json()) as WcProductDraftDetail
     expect(failedDetail.status).toBe('FAILED')
     expect(failedDetail.errorMessage).toBeTruthy()
+  })
+
+  it('WcProductWorkflow eliminates DEEBOT T30C Gen 2 defects: upgrades short H1, injects verified site links & TOC, strips [...] placeholders & fake links, and deduplicates image ALTs', async () => {
+    const { env, authedRequest } = await setupProductsTest()
+
+    const createRes = await authedRequest('/api/automation/products/drafts', {
+      method: 'POST',
+      body: JSON.stringify({
+        siteId: 1,
+        name: 'DEEBOT T30C Gen 2',
+        sourceUrl: 'https://cellphones.com.vn/robot-hut-bui-ecovacs-deebot-t30c-gen-2.html',
+        sourceContent: 'Lực hút 25.000Pa, chống rối ZeroTangle 3.0, trạm OMNI giặt nóng 75°C.',
+        specs: [
+          { name: 'Thương hiệu', value: 'Ecovacs' },
+          { name: 'Lực hút tối đa', value: '25.000 Pa' },
+          { name: 'Nhiệt độ nước giặt giẻ', value: '75°C' },
+        ],
+        selectedImages: [
+          { sourceUrl: 'https://cdn.vendor.vn/t30c-1.jpg', altText: 'DEEBOT T30C Gen 2', isFeatured: true },
+          { sourceUrl: 'https://cdn.vendor.vn/t30c-2.jpg', altText: 'DEEBOT T30C Gen 2', isFeatured: false },
+          { sourceUrl: 'https://cdn.vendor.vn/t30c-3.jpg', altText: 'DEEBOT T30C Gen 2', isFeatured: false },
+          { sourceUrl: 'https://cdn.vendor.vn/t30c-4.jpg', altText: 'DEEBOT T30C Gen 2', isFeatured: false },
+        ],
+        competitorPrices: [
+          {
+            id: 'c1',
+            title: 'DEEBOT T30C Gen 2',
+            source: 'CellphoneS',
+            link: 'https://cellphones.com.vn/robot-hut-bui-ecovacs-deebot-t30c-gen-2.html',
+            price: 10_890_000,
+            rawPrice: '10.890.000 ₫',
+            included: true,
+          },
+        ],
+        regularPrice: 12_990_000,
+        salePrice: 10_890_000,
+        categoryIds: [145, 268],
+      }),
+    })
+    expect(createRes.status).toBe(201)
+    const created = (await createRes.json()) as WcProductDraftDetail
+
+    let capturedAiUserContent = ''
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('/wp-json/wp/v2/product_cat')) {
+          return new Response(
+            JSON.stringify([
+              { id: 268, name: 'Robot hút bụi lau nhà Ecovacs', link: 'https://ihomestore.vn/robot-hut-bui-ecovacs/' },
+            ]),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url.includes('/wp-json/wc/v3/products?')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 25922859,
+                name: 'Ecovacs Deebot T30C Max Omni',
+                permalink: 'https://ihomestore.vn/robot-hut-bui-lau-nha-ecovacs-deebot-t30c-max-omni-chinh-hang/',
+                status: 'publish',
+              },
+            ]),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url.includes('/wp-json/wp/v2/pages?')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 1596,
+                slug: 'chinh-sach-bao-hanh',
+                title: { rendered: 'Chính sách bảo hành chính hãng' },
+                link: 'https://ihomestore.vn/chinh-sach-bao-hanh/',
+              },
+              {
+                id: 25909642,
+                slug: 'he-thong-cua-hang',
+                title: { rendered: 'Hệ thống showroom iHome Store' },
+                link: 'https://ihomestore.vn/he-thong-cua-hang/',
+              },
+            ]),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url.includes('ai.example.test')) {
+          const parsedReq = JSON.parse(String(init?.body || '{}')) as {
+            messages?: Array<{ role: string; content: string }>
+          }
+          capturedAiUserContent = parsedReq.messages?.find((m) => m.role === 'user')?.content || ''
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      productTitle: 'Robot hút bụi lau nhà Ecovacs DEEBOT T30C Gen 2',
+                      shortDescriptionHtml: '<ul><li>Lực hút 25.000Pa, chống rối ZeroTangle 3.0</li></ul>',
+                      descriptionHtml: [
+                        '<p><strong>DEEBOT T30C Gen 2</strong> là mẫu robot mới từ <a href="https://www.ecovacs.com/">Ecovacs</a> kết hợp lực hút 25.000Pa và trạm OMNI tự động.</p>',
+                        '<h2>Tổng quan về DEEBOT T30C Gen 2</h2>',
+                        '<p>Phiên bản nâng cấp đáng chú ý trong tầm giá 10 triệu.</p>',
+                        '<p><em>[Gợi ý ảnh: Robot và trạm OMNI với hai màu | Alt text: DEEBOT T30C Gen 2]</em></p>',
+                        '<h2>5 điểm nổi bật khi dùng thực tế</h2>',
+                        '<p>Xem thêm <a href="https://ihomestore.vn/link-ao-khong-ton-tai/">danh mục tự bịa</a> để so sánh.</p>',
+                        '<h2>Giá bán và bảo hành</h2>',
+                        '<p>[Cần bổ sung: thời hạn bảo hành, phạm vi bảo hành áp dụng tại iHome Store.]</p>',
+                        '<h2>Câu hỏi thường gặp về DEEBOT T30C Gen 2</h2>',
+                        '<h3>Máy có hút và lau đồng thời không?</h3><p>Có hỗ trợ đầy đủ 4 chế độ.</p>',
+                        '<p><em>[Internal Link: Tham khảo robot Ecovacs -> Trang thương hiệu trên ihomestore.vn]</em></p>',
+                      ].join('\n'),
+                      specs: [
+                        { name: 'Thương hiệu', value: 'Ecovacs' },
+                        { name: 'Lực hút tối đa', value: '25.000 Pa' },
+                        { name: 'Nhiệt độ nước giặt giẻ', value: '75°C' },
+                      ],
+                      imageAlts: [
+                        'Robot hút bụi lau nhà Ecovacs DEEBOT T30C Gen 2 cùng trạm sạc OMNI',
+                        'Hệ thống chổi chống rối ZeroTangle 3.0 trên DEEBOT T30C Gen 2',
+                      ],
+                      focusKeyword: 'DEEBOT T30C Gen 2',
+                      seoTitle: 'DEEBOT T30C Gen 2 Chính Hãng: Hút 25.000Pa | iHome Store',
+                      metaDescription:
+                        'Mua Ecovacs DEEBOT T30C Gen 2 chính hãng tại iHome Store: lực hút 25.000Pa, chống rối ZeroTangle 3.0, trạm OMNI giặt nóng 75°C và giao lắp tận nơi.',
+                      seoKeywords: ['Ecovacs DEEBOT T30C Gen 2', 'robot hút bụi lau nhà Ecovacs'],
+                      slug: 'deebot-t30c-gen-2',
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response('Not found', { status: 404 })
+      }),
+    )
+
+    const workflow = new WcProductWorkflow({} as never, env)
+    const { step } = createFakeStep()
+    await workflow.run(
+      { payload: { draftId: created.id } } as WorkflowEvent<{ draftId: number }>,
+      step,
+    )
+
+    // Verify AI received verified internal & external links in user prompt
+    expect(capturedAiUserContent).toContain('LIÊN KẾT ĐÃ XÁC THỰC')
+    expect(capturedAiUserContent).toContain('https://ihomestore.vn/robot-hut-bui-ecovacs/')
+    expect(capturedAiUserContent).toContain('https://ihomestore.vn/chinh-sach-bao-hanh/')
+    expect(capturedAiUserContent).toContain('https://www.ecovacs.com/')
+
+    const detail = (await (await authedRequest(`/api/automation/products/drafts/${created.id}`)).json()) as WcProductDraftDetail
+    expect(detail.status).toBe('READY')
+
+    // 1. Short H1 upgraded to commercial H1 containing focusKeyword verbatim
+    expect(detail.name).toBe('Robot hút bụi lau nhà Ecovacs DEEBOT T30C Gen 2')
+    expect(detail.name.toLowerCase()).toContain(detail.focusKeyword.toLowerCase())
+
+    // 2. All bracket placeholders completely stripped
+    expect(detail.descriptionHtml).not.toMatch(/\[Gợi ý ảnh/i)
+    expect(detail.descriptionHtml).not.toMatch(/\[Cần bổ sung/i)
+    expect(detail.descriptionHtml).not.toMatch(/\[Internal Link/i)
+
+    // 3. Hallucinated internal URL unwrapped, verified internal links + external link present
+    expect(detail.descriptionHtml).not.toContain('https://ihomestore.vn/link-ao-khong-ton-tai/')
+    expect(detail.descriptionHtml).toContain('danh mục tự bịa')
+    expect(detail.descriptionHtml).toContain('https://ihomestore.vn/robot-hut-bui-ecovacs/')
+    expect(detail.descriptionHtml).toContain('https://ihomestore.vn/chinh-sach-bao-hanh/')
+    expect(detail.descriptionHtml).toContain('https://www.ecovacs.com/')
+
+    // 4. Rank Math TOC block injected + H2 headings carry matching id attributes
+    expect(detail.descriptionHtml).toContain('wp-block-rank-math-toc-block')
+    expect(detail.descriptionHtml).toMatch(/<h2\s+id="[^"]+">/i)
+
+    // 5. All 4 selectedImages have distinct Vietnamese ALT texts (no repeated bare "DEEBOT T30C Gen 2")
+    const alts = detail.selectedImages.map((img) => (img.altText || '').trim())
+    expect(alts).toHaveLength(4)
+    expect(new Set(alts.map((a) => a.toLowerCase())).size).toBe(4)
+    expect(alts[0]).toBe('Robot hút bụi lau nhà Ecovacs DEEBOT T30C Gen 2 cùng trạm sạc OMNI')
   })
 
   it('supports GET /drafts, PATCH /drafts/:id, POST /drafts/:id/regenerate, DELETE /drafts/:id and rejects 409 while GENERATING', async () => {

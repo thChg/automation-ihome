@@ -1,5 +1,5 @@
-import { decryptCredentials } from './integrations'
-import type { CloudflareEnv } from './types'
+import { decryptCredentials } from './service'
+import type { CloudflareEnv } from '../lib/types'
 import { sendZaloGroupTextMessage } from './zalo'
 
 interface ZaloQueueItem {

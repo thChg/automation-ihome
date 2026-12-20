@@ -1,4 +1,4 @@
-import { nowIso } from '../db'
+import { nowIso } from '../lib/db'
 import { normalizeSeoUrl } from './guardrails'
 import type { WordPressSeoAdapter } from './wp-adapter'
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { analyzeUrlWithAi, buildSeoSystemPrompt, truncateHtmlForPrompt } from '../src/seo/ai'
 import type { SeoBrandProfile } from '../src/seo/sites'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import type { SeoWpSnapshot } from '../src/seo/types'
 
 afterEach(() => {

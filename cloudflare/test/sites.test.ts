@@ -1,6 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
 import { describe, expect, it } from 'vitest'
-import { encryptCredentials } from '../src/integrations'
+import { encryptCredentials } from '../src/integrations/service'
 import {
   createSeoSite,
   ensureDefaultSeoSite,
@@ -12,7 +12,7 @@ import {
   saveSiteWordPressCredentials,
   updateSeoSite,
 } from '../src/seo/sites'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 function makeEnv(db: D1Database): CloudflareEnv {
@@ -47,6 +47,22 @@ describe('seo/sites registry, brand profile & per-site credentials', () => {
     expect(siteA.brandProfile.domain).toBe('dienmayabc.vn')
     expect(siteA.brandProfile.allowedHotlines).toEqual([])
     expect(siteA.brandProfile.brandName).toBe('Điện Máy ABC')
+
+    const parsedCompetitors = parseBrandProfile({
+      brandName: 'iHome Store',
+      competitorDomains: [
+        'https://www.CellphoneS.com.vn/robot-hut-bui',
+        'cellphones.com.vn',
+        'http://gigadigital.vn/',
+        '  mivietnam.vn  ',
+        '',
+      ],
+    })
+    expect(parsedCompetitors.competitorDomains).toEqual([
+      'cellphones.com.vn',
+      'gigadigital.vn',
+      'mivietnam.vn',
+    ])
 
     const siteB = await createSeoSite(env, 1, {
       name: 'Gia Dụng XYZ',

@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
-import type { AppEnv } from '../src/auth'
+import type { AppEnv } from '../src/lib/auth'
 import {
   buildFallbackRunProgress,
   enrichLiveRunProgress,
@@ -10,7 +10,7 @@ import {
   updateRunStepProgress,
 } from '../src/seo/progress'
 import { seoRoutes, STALE_RUN_TIMEOUT_MS } from '../src/seo/routes'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 describe('SEO progress helpers', () => {

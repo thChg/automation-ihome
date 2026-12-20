@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { encryptCredentials } from '../src/integrations'
-import { consumeZaloQueue, dispatchExecution } from '../src/queue'
-import { runScheduler } from '../src/scheduler'
-import type { CloudflareEnv } from '../src/types'
+import { encryptCredentials } from '../src/integrations/service'
+import { consumeZaloQueue, dispatchExecution } from '../src/integrations/queue'
+import { runScheduler } from '../src/jobs/scheduler'
+import type { CloudflareEnv } from '../src/lib/types'
 import { createTestD1 } from './helpers/d1-sqlite'
 
 afterEach(() => {

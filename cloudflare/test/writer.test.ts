@@ -11,10 +11,10 @@ vi.mock('cloudflare:workers', () => ({
 
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers'
 import { api } from '../src/api'
-import { createSessionToken, SESSION_COOKIE } from '../src/auth'
-import { encryptCredentials } from '../src/integrations'
+import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth'
+import { encryptCredentials } from '../src/integrations/service'
 import { createSkill } from '../src/skills/service'
-import type { CloudflareEnv } from '../src/types'
+import type { CloudflareEnv } from '../src/lib/types'
 import type { SeoDraftDetail, SeoDraftListItem } from '../src/writer/service'
 import { SeoDraftWorkflow } from '../src/writer/workflow'
 import { createTestD1 } from './helpers/d1-sqlite'
@@ -478,7 +478,8 @@ describe('Direct Keyword Writer API & Workflow (/api/automation/writer)', () => 
         step,
       )
 
-      expect(aiCallCount).toBe(2)
+      // Draft 1 initial call (thin stub) + 1 graceful auto-repair call (503 fallback) + Draft 2 failing call = 3
+      expect(aiCallCount).toBe(3)
       expect(receivedPrompts[0].system).toContain('Chuẩn Rank Math iHome')
       expect(receivedPrompts[0].user).toContain('robot hút bụi lau nhà')
       expect(receivedPrompts[0].user).toContain('Tập trung vào tiêu chí thực tế cho gia đình Việt')
@@ -493,10 +494,11 @@ describe('Direct Keyword Writer API & Workflow (/api/automation/writer)', () => 
       expect(detail1Res.status).toBe(200)
       const detail1 = (await detail1Res.json()) as SeoDraftDetail
       expect(detail1.status).toBe('READY')
+      expect(detail1.renderedHtml).toContain('wp-block-rank-math-toc-block')
       expect(detail1.errorMessage).toBeNull()
       expect(detail1.slug).toBe('top-5-robot-hut-bui-lau-nha-dang-mua')
       expect(detail1.articleJson?.seoTitle).toBe('Robot Hút Bụi Lau Nhà Tốt Nhất | iHome Store')
-      expect(detail1.renderedHtml).toContain('<h2>Tiêu chí lực hút</h2>')
+      expect(detail1.renderedHtml).toContain('<h2 id="tieu-chi-luc-hut">Tiêu chí lực hút</h2>')
       expect(detail1.renderedHtml).toContain('https://ihomestore.vn/robot-hut-bui/')
       expect(detail1.appliedSkills).toEqual([
         { id: skill.id, name: skill.name, slug: skill.slug, scope: 'GLOBAL' },
@@ -569,7 +571,8 @@ describe('Direct Keyword Writer API & Workflow (/api/automation/writer)', () => 
         step,
       )
 
-      expect(receivedPrompts).toHaveLength(1)
+      // Initial call (thin stub) + 1 auto-repair pass
+      expect(receivedPrompts).toHaveLength(2)
       expect(receivedPrompts[0].system).toContain('tiếng Anh')
       expect(receivedPrompts[0].system).not.toContain('Ngôn ngữ mục tiêu: tiếng Việt')
       expect(receivedPrompts[0].user).toContain('Language: en')

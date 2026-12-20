@@ -1,4 +1,4 @@
-import type { AiTokenUsage } from '../ai-client'
+import type { AiTokenUsage } from '../lib/ai-client'
 import type { AppliedSkillSnapshot, SkillOverride } from '../skills/types'
 import type { CompetitorPriceItem } from './pricing'
 import type { WooProductSpec } from './wc-client'
@@ -28,6 +28,7 @@ export interface ProductDraftImage {
   base64Data?: string
   contentType?: string
   altText?: string
+  caption?: string
   isFeatured?: boolean
   wpMediaId?: number
   wpMediaUrl?: string
@@ -37,15 +38,19 @@ export interface UploadedProductMedia {
   mediaId: number
   sourceUrl: string
   altText: string
+  caption?: string
   isFeatured: boolean
   originalUrl?: string
 }
 
 export interface GeneratedWooProduct {
   name?: string
+  productTitle?: string
   shortDescriptionHtml: string
   descriptionHtml: string
   specs: WooProductSpec[]
+  imageAlts?: string[]
+  imageCaptions?: string[]
   focusKeyword: string
   seoTitle: string
   metaDescription: string
