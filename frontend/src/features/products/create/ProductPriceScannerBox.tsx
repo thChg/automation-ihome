@@ -1,11 +1,13 @@
-import { AlertTriangle, ExternalLink, Search } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronUp, ExternalLink, Search } from 'lucide-react'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import type { CompetitorPriceItem, SeoSite } from '../../../api'
+import type { CompetitorDomainStatus, CompetitorPriceItem, SeoSite } from '../../../api'
 import {
   Badge,
   Button,
   Input,
   Label,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -14,6 +16,11 @@ import {
   TableRow,
 } from '../../../components/ui'
 import { cn } from '../../../lib/utils'
+import {
+  formatCoverageStatusMeta,
+  formatExtractionSourceLabel,
+  formatVariantLabel,
+} from '../../pricing/pricing-helpers'
 import { formatVnd } from '../product-helpers'
 
 interface CompetitorSummary {
@@ -29,7 +36,14 @@ export interface ProductPriceScannerBoxProps {
   busy: boolean
   creating: boolean
   scanningPrices: boolean
-  scanMeta: { query: string; ownDomainExcluded: string | null; warnings: string[] } | null
+  excludeMarketplaces: boolean
+  onExcludeMarketplacesChange: (next: boolean) => void
+  scanMeta: {
+    query: string
+    ownDomainExcluded: string | null
+    warnings: string[]
+    competitorStatuses?: CompetitorDomainStatus[]
+  } | null
   competitorItems: CompetitorPriceItem[]
   competitorSummary: CompetitorSummary
   regularPriceText: string
@@ -51,6 +65,8 @@ export function ProductPriceScannerBox({
   busy,
   creating,
   scanningPrices,
+  excludeMarketplaces,
+  onExcludeMarketplacesChange,
   scanMeta,
   competitorItems,
   competitorSummary,
@@ -66,6 +82,17 @@ export function ProductPriceScannerBox({
   onRegularPriceChange,
   onSalePriceChange,
 }: ProductPriceScannerBoxProps) {
+  const [coverageOpen, setCoverageOpen] = useState(false)
+  const statuses = scanMeta?.competitorStatuses ?? []
+  const foundCount = statuses.filter(
+    (s) =>
+      s.status === 'FOUND_SHOPPING' ||
+      s.status === 'FOUND_DIRECT' ||
+      s.status === 'FOUND_BROWSER',
+  ).length
+  const blockedCount = statuses.filter((s) => s.status === 'BLOCKED').length
+  const missingCount = statuses.filter((s) => s.status === 'NOT_FOUND').length
+
   return (
     <section className="space-y-3 rounded-lg border border-border bg-card p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -74,7 +101,7 @@ export function ProductPriceScannerBox({
             Bước 2 · Quét giá thị trường &amp; Định giá
           </h3>
           <p className="text-[11px] text-muted-foreground">
-            Tìm các trang bán tại Việt Nam và đọc giá trực tiếp để bạn tự chọn mức giá phù hợp.{' '}
+            Quét Google Shopping + đối chiếu trực tiếp các đại lý đối thủ và lọc biến thể bằng AI.{' '}
             {selectedSite?.brandProfile.competitorDomains &&
             selectedSite.brandProfile.competitorDomains.length > 0 ? (
               <span className="font-medium text-foreground">
@@ -91,19 +118,64 @@ export function ProductPriceScannerBox({
             )}
           </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          loading={scanningPrices}
-          disabled={busy || !productName.trim()}
-          onClick={onScanPrices}
-          className="h-7 px-2.5 text-xs"
-        >
-          <Search className="h-3.5 w-3.5" />
-          Quét giá thị trường
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+            <Switch
+              checked={excludeMarketplaces}
+              disabled={busy}
+              onCheckedChange={onExcludeMarketplacesChange}
+              aria-label="Ẩn sàn TMĐT (Shopee/Lazada)"
+            />
+            <span>Ẩn Shopee/Lazada</span>
+          </label>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            loading={scanningPrices}
+            disabled={busy || !productName.trim()}
+            onClick={onScanPrices}
+            className="h-7 px-2.5 text-xs"
+          >
+            <Search className="h-3.5 w-3.5" />
+            Quét giá thị trường
+          </Button>
+        </div>
       </div>
+
+      {statuses.length > 0 && (
+        <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setCoverageOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 text-left font-medium text-foreground cursor-pointer"
+          >
+            <span>
+              Đối thủ cấu hình: <strong className="text-primary">{foundCount}/{statuses.length}</strong> có giá
+              {blockedCount > 0 ? ` · ${blockedCount} bị chặn` : ''}
+              {missingCount > 0 ? ` · ${missingCount} chưa thấy` : ''}
+            </span>
+            {coverageOpen ? (
+              <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+            )}
+          </button>
+          {coverageOpen && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {statuses.map((entry) => {
+                const meta = formatCoverageStatusMeta(entry.status)
+                return (
+                  <Badge key={entry.domain} variant={meta.variant} className="text-[10px] font-normal">
+                    <span className="font-medium">{entry.domain}</span>: {meta.label}
+                    {entry.price != null ? ` (${formatVnd(entry.price)})` : ''}
+                  </Badge>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {scanMeta && scanMeta.warnings.length > 0 && (
         <div className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
@@ -176,14 +248,8 @@ export function ProductPriceScannerBox({
               </TableHeader>
               <TableBody>
                 {competitorItems.map((item) => {
-                  const sourceBadgeLabel =
-                    item.extractionSource === 'json-ld'
-                      ? 'JSON-LD'
-                      : item.extractionSource === 'meta'
-                        ? 'Meta'
-                        : item.extractionSource === 'snippet'
-                          ? 'Snippet'
-                          : null
+                  const sourceBadgeLabel = formatExtractionSourceLabel(item.extractionSource)
+                  const variantLabel = formatVariantLabel(item.variantClassification)
                   return (
                     <TableRow
                       key={item.id}
@@ -207,11 +273,20 @@ export function ProductPriceScannerBox({
                               {sourceBadgeLabel}
                             </Badge>
                           )}
-                          {item.excludedReason && (
+                          {item.isMarketplace && (
+                            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                              Sàn TMĐT
+                            </Badge>
+                          )}
+                          {item.excludedReason ? (
                             <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
                               {item.excludedReason}
                             </Badge>
-                          )}
+                          ) : variantLabel ? (
+                            <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+                              {variantLabel}
+                            </Badge>
+                          ) : null}
                         </div>
                       </TableCell>
                       <TableCell className="text-xs">

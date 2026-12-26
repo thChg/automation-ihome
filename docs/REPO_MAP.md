@@ -7,7 +7,7 @@
 
 - **Worker:** `ihome-automation` (entry: `cloudflare/src/index.ts`, assets: `../frontend/dist`)
 - **D1 Databases:** `DB` (ihome-automation)
-- **Workflows:** `SEO_WORKFLOW` (SeoArticleWorkflow), `SEO_OPT_WORKFLOW` (SeoOptimizationRunWorkflow), `SEO_DRAFT_WORKFLOW` (SeoDraftWorkflow), `WC_PRODUCT_WORKFLOW` (WcProductWorkflow)
+- **Workflows:** `SEO_WORKFLOW` (SeoArticleWorkflow), `SEO_OPT_WORKFLOW` (SeoOptimizationRunWorkflow), `SEO_DRAFT_WORKFLOW` (SeoDraftWorkflow), `WC_PRODUCT_WORKFLOW` (WcProductWorkflow), `PRICE_MONITOR_WORKFLOW` (PriceMonitorWorkflow)
 - **Queues:** `ZALO_QUEUE` (ihome-zalo)
 - **Cron Triggers:** `* * * * *`
 
@@ -73,10 +73,25 @@
 | POST | `/api/automation/products/drafts/:id/regenerate` | `cloudflare/src/products/routes.ts` |
 | POST | `/api/automation/products/drafts/:id/publish` | `cloudflare/src/products/routes.ts` |
 | DELETE | `/api/automation/products/drafts/:id` | `cloudflare/src/products/routes.ts` |
+| GET | `/api/automation/pricing/products` | `cloudflare/src/pricing/routes.ts` |
+| POST | `/api/automation/pricing/products/sync` | `cloudflare/src/pricing/routes.ts` |
+| GET | `/api/automation/pricing/products/:id/detail` | `cloudflare/src/pricing/routes.ts` |
+| PATCH | `/api/automation/pricing/products/:id` | `cloudflare/src/pricing/routes.ts` |
+| POST | `/api/automation/pricing/products/:id/scan` | `cloudflare/src/pricing/routes.ts` |
+| PUT | `/api/automation/pricing/products/:id/competitor-links` | `cloudflare/src/pricing/routes.ts` |
+| DELETE | `/api/automation/pricing/products/:id/competitor-links/:domain` | `cloudflare/src/pricing/routes.ts` |
+| POST | `/api/automation/pricing/products/:id/apply-price` | `cloudflare/src/pricing/routes.ts` |
+| GET | `/api/automation/pricing/schedule` | `cloudflare/src/pricing/routes.ts` |
+| PUT | `/api/automation/pricing/schedule` | `cloudflare/src/pricing/routes.ts` |
+| POST | `/api/automation/pricing/schedule/run-now` | `cloudflare/src/pricing/routes.ts` |
+| GET | `/api/automation/notifications` | `cloudflare/src/notifications/routes.ts` |
+| PATCH | `/api/automation/notifications/:id/read` | `cloudflare/src/notifications/routes.ts` |
+| POST | `/api/automation/notifications/read-all` | `cloudflare/src/notifications/routes.ts` |
 | GET | `/api/automation/integrations` | `cloudflare/src/integrations/routes.ts` |
 | POST | `/api/automation/integrations/:type/wordpress` | `cloudflare/src/integrations/routes.ts` |
 | POST | `/api/automation/integrations/:type/ai` | `cloudflare/src/integrations/routes.ts` |
 | POST | `/api/automation/integrations/serper` | `cloudflare/src/integrations/routes.ts` |
+| POST | `/api/automation/integrations/browser-rendering` | `cloudflare/src/integrations/routes.ts` |
 | PATCH | `/api/automation/integrations/:type/disconnect` | `cloudflare/src/integrations/routes.ts` |
 | GET | `/api/automation/integrations/google/authorize` | `cloudflare/src/integrations/routes.ts` |
 | GET | `/api/automation/integrations/google/callback` | `cloudflare/src/integrations/routes.ts` |
@@ -128,6 +143,11 @@
 | `seo_article_drafts` | `cloudflare/migrations/0004_ai_skills_and_drafts.sql` |
 | `ai_skill_task_bindings` | `cloudflare/migrations/0005_woocommerce_products.sql` |
 | `wc_product_drafts` | `cloudflare/migrations/0005_woocommerce_products.sql` |
+| `price_tracked_products` | `cloudflare/migrations/0009_market_price_research.sql` |
+| `price_competitor_links` | `cloudflare/migrations/0009_market_price_research.sql` |
+| `price_scan_snapshots` | `cloudflare/migrations/0009_market_price_research.sql` |
+| `system_notifications` | `cloudflare/migrations/0009_market_price_research.sql` |
+| `price_monitor_schedules` | `cloudflare/migrations/0009_market_price_research.sql` |
 
 ## 4. Frontend Routes (`frontend/src/App.tsx`)
 
@@ -138,6 +158,7 @@
 | `/` | `<AutomationPage />` |
 | `/writer` | `<WriterPage />` |
 | `/products` | `<ProductsPage />` |
+| `/pricing` | `<PricingPage />` |
 | `/seo` | `<SeoDashboardPage />` |
 | `/skills` | `<SkillsPage />` |
 | `/automation/jobs` | `<Navigate to="/" replace />` |
@@ -154,6 +175,8 @@
 - `cloudflare/src/integrations/`: `queue.ts`, `routes.ts`, `service.ts`, `zalo.ts`
 - `cloudflare/src/jobs/`: `execution.ts`, `routes.ts`, `scheduler.ts`
 - `cloudflare/src/lib/`: `ai-client.ts`, `auth.ts`, `db.ts`, `http.ts`, `safe-fetch.ts`, `schedule.ts`, `types.ts`
+- `cloudflare/src/notifications/`: `routes.ts`, `service.ts`
+- `cloudflare/src/pricing/`: `ai-price-extractor.ts`, `browser-rendering.ts`, `catalog.ts`, `competitor-aliases.ts`, `engine.ts`, `routes.ts`, `schedule.ts`, `service.ts`, `types.ts`, `url-scorer.ts`, `workflow.ts`
 - `cloudflare/src/products/`: `link-discovery.ts`, `media.ts`, `pricing-parser.ts`, `pricing.ts`, `publish.ts`, `routes.ts`, `scraper.ts`, `service-mappers.ts`, `service.ts`, `types.ts`, `wc-client.ts`, `workflow-audit.ts`, `workflow-prompts.ts`, `workflow-sanitize.ts`, `workflow.ts`
 - `cloudflare/src/seo/`: `ai.ts`, `apply.ts`, `gsc.ts`, `guardrails.ts`, `impact.ts`, `progress.ts`, `routes.ts`, `run-lock.ts`, `site-credentials.ts`, `site-profile.ts`, `sites.ts`, `tracked-articles.ts`, `types.ts`, `workflow-helpers.ts`, `workflow.ts`, `wp-adapter.ts`, `wp-media.ts`, `wp-publisher.ts`
 - `cloudflare/src/seo/routes/`: `config.ts`, `helpers.ts`, `history.ts`, `runs.ts`, `sites.ts`, `tasks.ts`
@@ -163,10 +186,11 @@
 
 ## 6. Frontend API & Feature Modules (`frontend/src/`)
 
-- `frontend/src/api/`: `auth.api.ts`, `automation.api.ts`, `client.ts`, `endpoints.ts`, `health.api.ts`, `index.ts`, `products.api.ts`, `seo.api.ts`, `skills.api.ts`, `users.api.ts`, `writer.api.ts`
+- `frontend/src/api/`: `auth.api.ts`, `automation.api.ts`, `client.ts`, `endpoints.ts`, `health.api.ts`, `index.ts`, `notifications.api.ts`, `pricing.api.ts`, `products.api.ts`, `seo.api.ts`, `skills.api.ts`, `users.api.ts`, `writer.api.ts`
 - `frontend/src/features/auth/`: `LoginScreen.tsx`, `RegisterScreen.tsx`, `index.ts`
 - `frontend/src/features/automation/`: `AutomationIntegrationsPage.tsx`, `AutomationJobsPage.tsx`, `AutomationPage.tsx`, `JobDraftForm.tsx`, `index.ts`, `jobDraft.ts`
-- `frontend/src/features/automation/integrations/`: `AiIntegrationSheet.tsx`, `GoogleIntegrationSheet.tsx`, `SerperIntegrationSheet.tsx`, `WordPressIntegrationSheet.tsx`, `ZaloIntegrationSheet.tsx`
+- `frontend/src/features/automation/integrations/`: `AiIntegrationSheet.tsx`, `BrowserRenderingIntegrationSheet.tsx`, `GoogleIntegrationSheet.tsx`, `SerperIntegrationSheet.tsx`, `WordPressIntegrationSheet.tsx`, `ZaloIntegrationSheet.tsx`
+- `frontend/src/features/pricing/`: `PricingDetailSheet.tsx`, `PricingHistoryChart.tsx`, `PricingPage.tsx`, `PricingProductsTable.tsx`, `PricingSchedulePanel.tsx`, `index.ts`, `pricing-helpers.ts`, `usePricingPage.ts`
 - `frontend/src/features/products/`: `ProductCreatePanel.tsx`, `ProductDraftList.tsx`, `ProductPreviewPane.tsx`, `ProductRegenerateDialog.tsx`, `ProductsPage.tsx`, `index.ts`, `product-constants.ts`, `product-helpers.ts`, `useProductsPage.ts`
 - `frontend/src/features/products/create/`: `ProductCreateImagesSection.tsx`, `ProductCreateSpecsSection.tsx`, `ProductPriceScannerBox.tsx`, `create-helpers.ts`
 - `frontend/src/features/products/preview/`: `ProductHtmlContentSection.tsx`, `ProductMetaStrip.tsx`, `ProductPreviewImagesSection.tsx`, `ProductPreviewSpecsSection.tsx`, `ProductSeoMetaSection.tsx`, `preview-helpers.ts`

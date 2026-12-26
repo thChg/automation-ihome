@@ -30,11 +30,12 @@ import {
 import { extractApiError } from '../../lib/utils'
 import { SeoSiteManagerSheet } from '../seo'
 import { AiIntegrationSheet } from './integrations/AiIntegrationSheet'
+import { BrowserRenderingIntegrationSheet } from './integrations/BrowserRenderingIntegrationSheet'
 import { GoogleIntegrationSheet } from './integrations/GoogleIntegrationSheet'
 import { SerperIntegrationSheet } from './integrations/SerperIntegrationSheet'
 import { ZaloIntegrationSheet } from './integrations/ZaloIntegrationSheet'
 
-type ActiveDrawer = 'google' | 'ai' | 'zalo' | 'serper' | null
+type ActiveDrawer = 'google' | 'ai' | 'zalo' | 'serper' | 'browser-rendering' | null
 
 export function AutomationIntegrationsPage() {
   const [integrations, setIntegrations] = useState<Integration[]>([])
@@ -121,6 +122,7 @@ export function AutomationIntegrationsPage() {
   const aiRow = byType('AI')
   const zaloRow = byType('ZALO')
   const serperRow = byType('SERPER')
+  const browserRenderingRow = byType('BROWSER_RENDERING')
 
   const googleScopes = Array.isArray(googleRow?.config?.scopes)
     ? (googleRow.config.scopes as string[])
@@ -130,6 +132,10 @@ export function AutomationIntegrationsPage() {
     typeof googleRow?.config?.gscSiteUrl === 'string' ? googleRow.config.gscSiteUrl : ''
   const serperKeyHint =
     typeof serperRow?.config?.keyHint === 'string' ? serperRow.config.keyHint : ''
+  const brTokenHint =
+    typeof browserRenderingRow?.config?.tokenHint === 'string'
+      ? browserRenderingRow.config.tokenHint
+      : ''
 
   function openDrawer(key: Exclude<ActiveDrawer, null>) {
     if (key === 'ai') {
@@ -255,6 +261,19 @@ export function AutomationIntegrationsPage() {
         : 'Chưa cấu hình Serper API Key',
       icon: <Search className="h-5 w-5 text-amber-600 dark:text-amber-400" />,
       connected: Boolean(serperRow?.connected),
+    },
+    {
+      key: 'browser-rendering',
+      type: 'BROWSER_RENDERING',
+      title: 'Cloudflare Browser Rendering',
+      subtitle: 'Mở các trang đối thủ render bằng JavaScript hoặc chặn bot khi quét giá sâu',
+      summary: browserRenderingRow?.connected
+        ? brTokenHint
+          ? `Token: ${brTokenHint}`
+          : 'Đã kết nối Browser Rendering'
+        : 'Chưa cấu hình Account ID / Token',
+      icon: <Globe className="h-5 w-5 text-orange-600 dark:text-orange-400" />,
+      connected: Boolean(browserRenderingRow?.connected),
     },
   ]
 
@@ -501,6 +520,13 @@ export function AutomationIntegrationsPage() {
         open={activeDrawer === 'serper'}
         onClose={() => setActiveDrawer(null)}
         serperRow={serperRow}
+        onSaved={refreshIntegrations}
+      />
+
+      <BrowserRenderingIntegrationSheet
+        open={activeDrawer === 'browser-rendering'}
+        onClose={() => setActiveDrawer(null)}
+        row={browserRenderingRow}
         onSaved={refreshIntegrations}
       />
 

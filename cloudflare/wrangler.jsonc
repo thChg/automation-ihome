@@ -59,6 +59,11 @@
       "name": "wc-product-workflow",
       "binding": "WC_PRODUCT_WORKFLOW",
       "class_name": "WcProductWorkflow"
+    },
+    {
+      "name": "price-monitor-workflow",
+      "binding": "PRICE_MONITOR_WORKFLOW",
+      "class_name": "PriceMonitorWorkflow"
     }
   ],
   "triggers": {

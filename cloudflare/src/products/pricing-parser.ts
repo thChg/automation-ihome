@@ -1,9 +1,18 @@
-export type PriceExtractionSource = 'json-ld' | 'meta' | 'snippet' | 'shopping'
+export type PriceExtractionSource =
+  | 'json-ld'
+  | 'meta'
+  | 'microdata'
+  | 'embedded-json'
+  | 'dom'
+  | 'ai-html'
+  | 'browser-ai'
+  | 'shopping'
+  | 'snippet'
 
 export interface ExtractedProductPrice {
   price: number
   regularPrice?: number
-  source: 'json-ld' | 'meta'
+  source: 'json-ld' | 'meta' | 'microdata' | 'embedded-json' | 'dom'
 }
 
 export function parseVndPrice(raw: unknown): number | null {
@@ -148,6 +157,227 @@ function extractOfferPrices(offers: unknown): { price: number; regularPrice?: nu
   return null
 }
 
+function extractMicrodataPrice(html: string): ExtractedProductPrice | null {
+  const currencyMatch =
+    /<meta\b[^>]*itemprop\s*=\s*(?:"priceCurrency"|'priceCurrency'|priceCurrency)[^>]*content\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(
+      html,
+    ) ??
+    /<meta\b[^>]*content\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*itemprop\s*=\s*(?:"priceCurrency"|'priceCurrency'|priceCurrency)/i.exec(
+      html,
+    )
+  const currency = (currencyMatch?.[1] ?? currencyMatch?.[2] ?? '').trim().toUpperCase()
+  if (currency && currency !== 'VND') return null
+
+  const tagRegex = /<(?:span|meta|div|p|strong|ins|data)\b[^>]*itemprop\s*=\s*(?:"(?:price|lowPrice)"|'(?:price|lowPrice)'|(?:price|lowPrice))[^>]*>/gi
+  let match: RegExpExecArray | null
+  while ((match = tagRegex.exec(html)) !== null) {
+    const tag = match[0]
+    const contentMatch = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag)
+    const rawAttr = (contentMatch?.[1] ?? contentMatch?.[2] ?? '').trim()
+    if (rawAttr) {
+      const parsed = parseVndPrice(rawAttr)
+      if (parsed !== null && parsed >= 100_000 && parsed <= 500_000_000) {
+        return { price: parsed, source: 'microdata' }
+      }
+    }
+    if (!/^<meta\b/i.test(tag)) {
+      const after = html.slice(match.index + tag.length, match.index + tag.length + 120)
+      const endIdx = after.indexOf('<')
+      const inner = (endIdx >= 0 ? after.slice(0, endIdx) : after).trim()
+      const parsedInner = parseVndPrice(inner)
+      if (parsedInner !== null && parsedInner >= 100_000 && parsedInner <= 500_000_000) {
+        return { price: parsedInner, source: 'microdata' }
+      }
+    }
+  }
+  return null
+}
+
+function findProductPriceInObject(
+  node: unknown,
+  depth = 0,
+): { price: number; regularPrice?: number } | null {
+  if (!node || typeof node !== 'object' || depth > 6) return null
+  if (Array.isArray(node)) {
+    for (const item of node.slice(0, 10)) {
+      const found = findProductPriceInObject(item, depth + 1)
+      if (found) return found
+    }
+    return null
+  }
+  const rec = node as Record<string, unknown>
+  const saleKeys = ['salePrice', 'sale_price', 'finalPrice', 'final_price', 'specialPrice', 'special_price', 'display_price', 'price']
+  const regKeys = ['compareAtPrice', 'compare_at_price', 'regularPrice', 'regular_price', 'originalPrice', 'original_price', 'oldPrice', 'old_price', 'listPrice', 'display_regular_price']
+
+  let foundPrice: number | null = null
+  for (const key of saleKeys) {
+    if (key in rec) {
+      const p = parseVndPrice(rec[key])
+      if (p !== null && p >= 100_000 && p <= 500_000_000) {
+        foundPrice = p
+        break
+      }
+    }
+  }
+  if (foundPrice !== null) {
+    let regPrice: number | undefined
+    for (const key of regKeys) {
+      if (key in rec) {
+        const rp = parseVndPrice(rec[key])
+        if (rp !== null && rp > foundPrice && rp <= 500_000_000) {
+          regPrice = rp
+          break
+        }
+      }
+    }
+    return { price: foundPrice, ...(regPrice !== undefined ? { regularPrice: regPrice } : {}) }
+  }
+
+  for (const key of ['product', 'data', 'props', 'pageProps', 'item', 'offer']) {
+    if (key in rec && rec[key] && typeof rec[key] === 'object') {
+      const found = findProductPriceInObject(rec[key], depth + 1)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+function extractEmbeddedJsonPrice(html: string): ExtractedProductPrice | null {
+  // __NEXT_DATA__
+  const nextMatch = /<script\b[^>]*id\s*=\s*(?:"__NEXT_DATA__"|'__NEXT_DATA__')[^>]*>([\s\S]*?)<\/script>/i.exec(html)
+  if (nextMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(nextMatch[1].trim()) as unknown
+      const found = findProductPriceInObject(parsed)
+      if (found) {
+        return { ...found, source: 'embedded-json' }
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+
+  // __NUXT__ JSON or object with price fields
+  const nuxtMatch = /window\.__NUXT__\s*=\s*(\{[\s\S]*?\});?\s*<\/script>/i.exec(html)
+  if (nuxtMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(nuxtMatch[1].trim()) as unknown
+      const found = findProductPriceInObject(parsed)
+      if (found) {
+        return { ...found, source: 'embedded-json' }
+      }
+    } catch {
+      // ignore non-strict JS object literals
+    }
+  }
+
+  // WooCommerce data-product_variations
+  const varMatch = /data-product_variations\s*=\s*"([^"]+)"/i.exec(html)
+  if (varMatch?.[1]) {
+    try {
+      const unescaped = varMatch[1]
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, '&')
+        .replace(/&#039;/g, "'")
+      const parsed = JSON.parse(unescaped) as unknown
+      const found = findProductPriceInObject(parsed)
+      if (found) {
+        return { ...found, source: 'embedded-json' }
+      }
+    } catch {
+      // ignore invalid variation JSON
+    }
+  }
+
+  return null
+}
+
+function decodePriceText(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#8363;|&#x20ab;|&dong;/gi, '₫')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function extractFirstVndFromBlock(fragment: string): number | null {
+  const cleaned = decodePriceText(fragment)
+  const hit = extractVndPriceFromSnippet(cleaned)
+  return hit?.price ?? null
+}
+
+function extractDomPrice(html: string): ExtractedProductPrice | null {
+  // 1. WooCommerce / common <p|div|span class="...price..."> block with <del> and <ins>
+  const priceBlockRegex =
+    /<(p|div|span)\b[^>]*class\s*=\s*(?:"[^"]*\b(?:price|product-price|box-price|special-price|price-box)\b[^"]*"|'[^']*\b(?:price|product-price|box-price|special-price|price-box)\b[^']*')[^>]*>([\s\S]{0,1200}?)<\/\1>/gi
+  let match: RegExpExecArray | null
+  while ((match = priceBlockRegex.exec(html)) !== null) {
+    const inner = match[2]
+    const insMatch = /<ins\b[^>]*>([\s\S]*?)<\/ins>/i.exec(inner)
+    const delMatch = /<del\b[^>]*>([\s\S]*?)<\/del>/i.exec(inner)
+    if (insMatch) {
+      const salePrice = extractFirstVndFromBlock(insMatch[1])
+      const regPrice = delMatch ? extractFirstVndFromBlock(delMatch[1]) : null
+      if (salePrice !== null && salePrice >= 100_000) {
+        return {
+          price: salePrice,
+          ...(regPrice !== null && regPrice > salePrice ? { regularPrice: regPrice } : {}),
+          source: 'dom',
+        }
+      }
+    }
+    const singlePrice = extractFirstVndFromBlock(inner)
+    if (singlePrice !== null && singlePrice >= 100_000) {
+      return { price: singlePrice, source: 'dom' }
+    }
+  }
+
+  // 2. Direct .woocommerce-Price-amount
+  const wooAmount = /class\s*=\s*(?:"[^"]*woocommerce-Price-amount[^"]*"|'[^']*woocommerce-Price-amount[^']*')[^>]*>([\s\S]{0,160}?)<\/span>/i.exec(
+    html,
+  )
+  if (wooAmount?.[1]) {
+    const price = extractFirstVndFromBlock(wooAmount[1])
+    if (price !== null && price >= 100_000) {
+      return { price, source: 'dom' }
+    }
+  }
+
+  return null
+}
+
+export function extractReadablePriceText(html: string, maxChars = 5_000): string {
+  if (!html || typeof html !== 'string') return ''
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+  const titleText = titleMatch?.[1] ? decodePriceText(titleMatch[1]) : ''
+
+  let cleaned = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '\n')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '\n')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '\n')
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '\n')
+    .replace(/<nav\b[^>]*>[\s\S]*?<\/nav>/gi, '\n')
+    .replace(/<footer\b[^>]*>[\s\S]*?<\/footer>/gi, '\n')
+    .replace(/<\/?(?:p|div|section|article|main|aside|h[1-6]|li|tr|br|hr)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#8363;|&#x20ab;/gi, '₫')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#039;/g, "'")
+
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
+    .filter((line) => line.length > 0)
+
+  const header = titleText ? `TITLE: ${titleText}\n` : ''
+  return `${header}${lines.join('\n')}`.slice(0, maxChars).trim()
+}
+
 export function extractPriceFromProductHtml(html: string): ExtractedProductPrice | null {
   if (!html || typeof html !== 'string') return null
 
@@ -198,6 +428,18 @@ export function extractPriceFromProductHtml(html: string): ExtractedProductPrice
       }
     }
   }
+
+  // 3. Schema Microdata (itemprop="price")
+  const microdata = extractMicrodataPrice(html)
+  if (microdata) return microdata
+
+  // 4. Embedded JSON (__NEXT_DATA__, __NUXT__, WooCommerce variations)
+  const embedded = extractEmbeddedJsonPrice(html)
+  if (embedded) return embedded
+
+  // 5. Common VN e-commerce DOM patterns (WooCommerce, Haravan, Sapo)
+  const dom = extractDomPrice(html)
+  if (dom) return dom
 
   return null
 }

@@ -7,6 +7,7 @@ import {
   PanelLeftOpen,
   PenSquare,
   Plug,
+  Scale,
   ShoppingBag,
   Sun,
   TrendingUp,
@@ -17,6 +18,7 @@ import { useState, type ReactNode } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth, useTheme } from '../context'
 import { cn } from '../lib/utils'
+import { NotificationBell } from './NotificationBell'
 import { Button, Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from './ui'
 
 interface NavItem {
@@ -31,6 +33,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Tổng quan', icon: <LayoutDashboard className="h-4 w-4 shrink-0" />, end: true },
   { to: '/writer', label: 'Viết bài SEO', icon: <PenSquare className="h-4 w-4 shrink-0" /> },
   { to: '/products', label: 'Sản phẩm Woo', icon: <ShoppingBag className="h-4 w-4 shrink-0" /> },
+  { to: '/pricing', label: 'Quản lý giá', icon: <Scale className="h-4 w-4 shrink-0" /> },
   { to: '/seo', label: 'SEO & GSC', icon: <TrendingUp className="h-4 w-4 shrink-0" /> },
   { to: '/skills', label: 'Thư viện Skill', icon: <BookOpen className="h-4 w-4 shrink-0" /> },
   { to: '/configuration', label: 'Tích hợp', icon: <Plug className="h-4 w-4 shrink-0" /> },
@@ -108,6 +111,7 @@ export function AppLayout() {
         <div className="flex-1 overflow-y-auto px-3 py-4">{renderNavLinks(collapsed)}</div>
 
         <div className="flex flex-col gap-2 border-t border-border p-3">
+          <NotificationBell compact={collapsed} />
           <div className={cn('flex items-center gap-1.5', collapsed ? 'flex-col' : 'justify-between')}>
             <Button
               variant="ghost"
@@ -172,6 +176,7 @@ export function AppLayout() {
             </NavLink>
           </div>
           <div className="flex items-center gap-1">
+            <NotificationBell compact />
             <Button variant="ghost" size="icon-sm" onClick={toggleTheme} aria-label="Đổi giao diện Sáng/Tối">
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>

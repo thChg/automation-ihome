@@ -52,6 +52,9 @@ productsRoutes.post('/scan-prices', async (context) => {
     siteId: body.siteId,
     ownDomain: body.ownDomain,
     referencePrice: body.referencePrice,
+    scanMode: body.scanMode,
+    excludeMarketplaces: body.excludeMarketplaces,
+    trackedProductId: body.trackedProductId,
   })
   return context.json(result)
 })

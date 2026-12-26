@@ -55,6 +55,9 @@ export async function scanProductPrices(
     siteId?: unknown
     ownDomain?: unknown
     referencePrice?: unknown
+    scanMode?: unknown
+    excludeMarketplaces?: unknown
+    trackedProductId?: unknown
   },
 ): Promise<CompetitorPriceScanResult> {
   const productName = parseOptionalString(input.productName, 'productName')
@@ -63,6 +66,7 @@ export async function scanProductPrices(
   }
 
   let ownDomain = parseOptionalString(input.ownDomain, 'ownDomain') || null
+  let ownBrandName: string | null = null
   let preferredDomains: string[] | undefined
   if (input.siteId !== undefined && input.siteId !== null && input.siteId !== '') {
     const siteId = parsePositiveIntParam(input.siteId, 'siteId')
@@ -71,19 +75,44 @@ export async function scanProductPrices(
       if (!ownDomain) {
         ownDomain = site.wpSiteUrl?.trim() || site.brandProfile.domain?.trim() || null
       }
+      ownBrandName = site.brandProfile.brandName?.trim() || site.name?.trim() || null
       if (site.brandProfile.competitorDomains && site.brandProfile.competitorDomains.length > 0) {
         preferredDomains = site.brandProfile.competitorDomains
       }
     }
   }
 
+  let savedLinks: Array<{ domain: string; url: string; source: 'AUTO' | 'MANUAL' }> | undefined
+  if (input.trackedProductId !== undefined && input.trackedProductId !== null && input.trackedProductId !== '') {
+    const trackedId = parsePositiveIntParam(input.trackedProductId, 'trackedProductId')
+    const { results } = await env.DB.prepare(
+      'SELECT competitor_domain, product_url, source FROM price_competitor_links WHERE tracked_product_id = ?',
+    )
+      .bind(trackedId)
+      .all<{ competitor_domain: string; product_url: string; source: string }>()
+    if (results.length > 0) {
+      savedLinks = results.map((r) => ({
+        domain: r.competitor_domain,
+        url: r.product_url,
+        source: r.source === 'MANUAL' ? 'MANUAL' : 'AUTO',
+      }))
+    }
+  }
+
   const referencePrice = parseOptionalPrice(input.referencePrice, 'Giá tham khảo')
+  const scanMode = input.scanMode === 'SHOPPING_ONLY' ? 'SHOPPING_ONLY' : 'DEEP'
+  const excludeMarketplaces =
+    typeof input.excludeMarketplaces === 'boolean' ? input.excludeMarketplaces : true
 
   return searchGoogleShoppingPrices(env, {
     productName,
     ownDomain,
+    ownBrandName,
     preferredDomains,
+    savedLinks,
     referencePrice,
+    scanMode,
+    excludeMarketplaces,
   })
 }
 

@@ -52,7 +52,46 @@ export interface ScrapedProductSource {
   detectedPrice: number | null
 }
 
-export type PriceExtractionSource = 'json-ld' | 'meta' | 'snippet' | 'shopping'
+export type PriceExtractionSource =
+  | 'json-ld'
+  | 'meta'
+  | 'microdata'
+  | 'embedded-json'
+  | 'dom'
+  | 'ai-html'
+  | 'browser-ai'
+  | 'shopping'
+  | 'snippet'
+
+export type PriceScanMode = 'SHOPPING_ONLY' | 'DEEP'
+
+export type CompetitorCoverageStatus =
+  | 'FOUND_SHOPPING'
+  | 'FOUND_DIRECT'
+  | 'FOUND_BROWSER'
+  | 'NOT_FOUND'
+  | 'BLOCKED'
+  | 'OUT_OF_STOCK'
+
+export type VariantClassification =
+  | 'exact_match'
+  | 'different_variant'
+  | 'wrong_model'
+  | 'accessory'
+  | 'used_or_deposit'
+  | 'foreign_store'
+
+export interface CompetitorDomainStatus {
+  domain: string
+  status: CompetitorCoverageStatus
+  productUrl: string | null
+  title: string | null
+  price: number | null
+  regularPrice?: number
+  extractionSource?: PriceExtractionSource
+  linkSource?: 'AUTO' | 'MANUAL' | 'SHOPPING'
+  detail?: string
+}
 
 export interface CompetitorPriceItem {
   id: string
@@ -64,15 +103,22 @@ export interface CompetitorPriceItem {
   regularPrice?: number
   thumbnail?: string
   extractionSource?: PriceExtractionSource
+  matchedDomain?: string | null
+  isMarketplace?: boolean
+  variantClassification?: VariantClassification
+  inStock?: boolean
   included: boolean
   excludedReason?: string
 }
 
 export interface CompetitorPriceScanResult {
   query: string
+  scanMode?: PriceScanMode
   ownDomainExcluded: string | null
   items: CompetitorPriceItem[]
+  competitorStatuses?: CompetitorDomainStatus[]
   lowestValidPrice: number | null
+  marketMedianPrice?: number | null
   highestValidPrice: number | null
   suggestedRegularPrice: number | null
   suggestedSalePrice: number | null
@@ -84,6 +130,9 @@ export interface ScanCompetitorPricesInput {
   siteId?: number
   ownDomain?: string
   referencePrice?: number | null
+  scanMode?: PriceScanMode
+  excludeMarketplaces?: boolean
+  trackedProductId?: number
 }
 
 export interface ProductDraftSummary {

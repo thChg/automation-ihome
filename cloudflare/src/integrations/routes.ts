@@ -137,9 +137,37 @@ integrationRoutes.post('/serper', async (context) => {
   })
 })
 
+integrationRoutes.post('/browser-rendering', async (context) => {
+  const body = await readJson(context)
+  const accountId = requiredString(body.accountId, 'accountId')
+  const apiToken = requiredString(body.apiToken, 'apiToken')
+  if (!/^[a-f0-9]{16,64}$/i.test(accountId.trim())) {
+    throw new HTTPException(400, { message: 'Cloudflare Account ID không hợp lệ' })
+  }
+  const saved = await saveIntegration(
+    context.env,
+    context.get('user').id,
+    'BROWSER_RENDERING',
+    typeof body.name === 'string' && body.name.trim()
+      ? body.name.trim()
+      : 'Cloudflare Browser Rendering',
+    {
+      provider: 'cloudflare-browser-rendering',
+      accountId: accountId.trim(),
+      configured: true,
+      tokenHint: maskApiKeyHint(apiToken),
+    },
+    { accountId: accountId.trim(), apiToken: apiToken.trim() },
+  )
+  return context.json({
+    ...saved,
+    connected: true,
+  })
+})
+
 integrationRoutes.patch('/:type/disconnect', async (context) => {
-  const type = context.req.param('type').toUpperCase()
-  if (!['GOOGLE', 'AI', 'WORDPRESS', 'ZALO', 'SERPER'].includes(type)) throw new HTTPException(400, { message: 'Unsupported integration type' })
+  const type = context.req.param('type').toUpperCase().replace(/-/g, '_')
+  if (!['GOOGLE', 'AI', 'WORDPRESS', 'ZALO', 'SERPER', 'BROWSER_RENDERING'].includes(type)) throw new HTTPException(400, { message: 'Unsupported integration type' })
   const row = await context.env.DB.prepare(`
     UPDATE automation_integrations SET status = 'DISCONNECTED', encrypted_credentials = ?, updated_at = ?
     WHERE integration_type = ? RETURNING *

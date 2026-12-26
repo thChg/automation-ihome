@@ -23,6 +23,7 @@ export function createTestD1(): { db: D1Database; sqlite: DatabaseSync } {
     '0006_writer_media.sql',
     '0007_writer_categories.sql',
     '0008_writer_schedule.sql',
+    '0009_market_price_research.sql',
   ]) {
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8')
     sqlite.exec(sql)

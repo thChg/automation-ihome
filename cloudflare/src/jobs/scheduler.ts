@@ -1,5 +1,6 @@
 import { calculateNextExecution } from '../lib/schedule'
 import { dispatchExecution } from '../integrations/queue'
+import { dispatchDuePriceMonitors } from '../pricing/schedule'
 import type { CloudflareEnv } from '../lib/types'
 
 interface DueJob {
@@ -64,4 +65,6 @@ export async function runScheduler(env: CloudflareEnv, scheduledTime = new Date(
   for (const execution of pending.results) {
     await dispatchExecution(env, execution.id)
   }
+
+  await dispatchDuePriceMonitors(env, scheduledTime)
 }

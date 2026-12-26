@@ -5,6 +5,7 @@ import { SeoArticleWorkflow } from './jobs/execution'
 import { SeoOptimizationRunWorkflow } from './seo/workflow'
 import { SeoDraftWorkflow } from './writer/workflow'
 import { WcProductWorkflow } from './products/workflow'
+import { PriceMonitorWorkflow } from './pricing/workflow'
 import type { CloudflareEnv } from './lib/types'
 
 const worker = {
@@ -25,5 +26,5 @@ const worker = {
   },
 }
 
-export { SeoArticleWorkflow, SeoOptimizationRunWorkflow, SeoDraftWorkflow, WcProductWorkflow }
+export { SeoArticleWorkflow, SeoOptimizationRunWorkflow, SeoDraftWorkflow, WcProductWorkflow, PriceMonitorWorkflow }
 export default worker

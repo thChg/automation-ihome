@@ -196,6 +196,33 @@ describe('WooCommerce Products API & WcProductWorkflow', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input)
+        if (url.includes('google.serper.dev/shopping')) {
+          return new Response(
+            JSON.stringify({
+              shopping: [
+                {
+                  title: 'Robot hút bụi Roborock Qrevo Curv | iHome Store',
+                  source: 'ihomestore.vn',
+                  link: 'https://ihomestore.vn/san-pham/roborock-qrevo-curv',
+                  price: '17.900.000 ₫',
+                },
+                {
+                  title: 'Robot hút bụi Roborock Qrevo Curv Chính Hãng | CellphoneS',
+                  source: 'cellphones.com.vn',
+                  link: 'https://cellphones.com.vn/roborock-qrevo-curv',
+                  price: '18.500.000 ₫',
+                },
+                {
+                  title: 'Robot hút bụi Roborock Qrevo Curv Bản Quốc Tế | Giga Digital',
+                  source: 'gigadigital.vn',
+                  link: 'https://gigadigital.vn/roborock-qrevo-curv',
+                  price: '19.200.000 ₫',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
         if (url.includes('google.serper.dev/search')) {
           return new Response(
             JSON.stringify({
@@ -265,7 +292,7 @@ describe('WooCommerce Products API & WcProductWorkflow', () => {
     const ownItem = body.items.find((i) => i.source === 'ihomestore.vn')
     expect(ownItem?.included).toBe(false)
     const cellphonesItem = body.items.find((i) => i.source === 'cellphones.com.vn')
-    expect(cellphonesItem?.extractionSource).toBe('json-ld')
+    expect(cellphonesItem?.extractionSource).toBe('shopping')
     expect(cellphonesItem?.link).toBe('https://cellphones.com.vn/roborock-qrevo-curv')
   })
 

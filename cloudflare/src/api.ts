@@ -4,6 +4,8 @@ import { requireUser, type AppEnv } from './lib/auth'
 import { authRoutes } from './auth/routes'
 import { integrationRoutes } from './integrations/routes'
 import { jobRoutes } from './jobs/routes'
+import { notificationsRoutes } from './notifications/routes'
+import { pricingRoutes } from './pricing/routes'
 import { userRoutes } from './users/routes'
 import { productsRoutes } from './products/routes'
 import { seoRoutes } from './seo/routes'
@@ -37,5 +39,7 @@ api.route('/api/automation/seo', seoRoutes)
 api.route('/api/automation/skills', skillRoutes)
 api.route('/api/automation/writer', writerRoutes)
 api.route('/api/automation/products', productsRoutes)
+api.route('/api/automation/pricing', pricingRoutes)
+api.route('/api/automation/notifications', notificationsRoutes)
 api.route('/api/automation/integrations', integrationRoutes)
 api.route('/api/automation', jobRoutes)

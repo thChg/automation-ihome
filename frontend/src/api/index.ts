@@ -107,11 +107,15 @@ export {
   deleteProductDraft,
 } from './products.api'
 export type {
+  CompetitorCoverageStatus,
+  CompetitorDomainStatus,
   CompetitorPriceItem,
   CompetitorPriceScanResult,
   CreateProductDraftInput,
   DeleteProductDraftResult,
   ListProductDraftsParams,
+  PriceExtractionSource,
+  PriceScanMode,
   ProductDraftDetail,
   ProductDraftStatus,
   ProductDraftSummary,
@@ -127,4 +131,24 @@ export type {
   ScrapedProductSource,
   UpdateProductDraftInput,
   UploadedProductMedia,
+  VariantClassification,
 } from './products.api'
+export { pricingApi } from './pricing.api'
+export type {
+  CompetitorLink,
+  PriceMonitorSchedule,
+  PriceScanSnapshotDetail,
+  PriceScanSnapshotSummary,
+  ScanTrackedProductResponse,
+  SyncCatalogResult,
+  TrackedProduct,
+  TrackedProductDetail,
+  TrackedProductFilter,
+} from './pricing.api'
+export { notificationsApi } from './notifications.api'
+export type {
+  NotificationCategory,
+  NotificationSeverity,
+  NotificationsListResponse,
+  SystemNotification,
+} from './notifications.api'

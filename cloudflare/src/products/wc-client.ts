@@ -7,6 +7,7 @@ import type {
 import { McpWordPressSeoAdapter } from '../seo/wp-adapter'
 import { syncRankMathSeoMeta } from '../seo/wp-publisher'
 import { buildBasicAuth, parseHttpSiteOrigin } from './media'
+import { parseVndPrice } from './pricing-parser'
 
 export { assertSafeExternalUrl, fetchSafeExternalResponse } from '../lib/safe-fetch'
 export type { SafeFetchOptions } from '../lib/safe-fetch'
@@ -269,5 +270,152 @@ export async function publishProductToWooCommerce(
     id: product.id,
     url: productUrl,
     status: product.status || status,
+  }
+}
+
+export interface WooProductCatalogItem {
+  id: number
+  name: string
+  slug: string
+  sku: string
+  permalink: string
+  type: string
+  status: string
+  regularPrice: number | null
+  salePrice: number | null
+  imageUrl: string
+}
+
+export async function listWooCommerceProducts(
+  creds: SiteWooCommerceCredentials,
+  params?: { page?: number; perPage?: number; search?: string; status?: string; category?: number },
+): Promise<{ items: WooProductCatalogItem[]; total: number; totalPages: number }> {
+  const origin = parseHttpSiteOrigin(creds.siteUrl, 'WooCommerce site URL')
+  const authorization = buildBasicAuth(creds.consumerKey, creds.consumerSecret)
+
+  const page = Math.max(1, Math.floor(params?.page ?? 1))
+  const perPage = Math.max(1, Math.min(100, Math.floor(params?.perPage ?? 50)))
+  const query = new URLSearchParams({
+    page: String(page),
+    per_page: String(perPage),
+    status: params?.status || 'publish',
+  })
+  if (params?.search?.trim()) query.set('search', params.search.trim())
+  if (params?.category && Number.isSafeInteger(params.category) && params.category > 0) {
+    query.set('category', String(params.category))
+  }
+
+  const response = await fetch(`${origin}/wp-json/wc/v3/products?${query.toString()}`, {
+    headers: {
+      authorization,
+      accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(25_000),
+  })
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '')
+    throw new Error(`WooCommerce products API HTTP ${response.status}: ${errText.slice(0, 160)}`)
+  }
+
+  const raw = (await response.json()) as unknown
+  if (!Array.isArray(raw)) {
+    throw new Error('WooCommerce products API returned non-array payload')
+  }
+
+  const items: WooProductCatalogItem[] = raw
+    .map((entry) => {
+      const rec = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+      const images = Array.isArray(rec.images) ? rec.images : []
+      const firstImage =
+        images[0] && typeof images[0] === 'object'
+          ? String((images[0] as Record<string, unknown>).src ?? '').trim()
+          : ''
+      const regularPrice = parseVndPrice(rec.regular_price) ?? parseVndPrice(rec.price)
+      const salePrice = parseVndPrice(rec.sale_price)
+      return {
+        id: Number(rec.id),
+        name: String(rec.name ?? '').trim(),
+        slug: String(rec.slug ?? '').trim(),
+        sku: String(rec.sku ?? '').trim(),
+        permalink: String(rec.permalink ?? '').trim(),
+        type: String(rec.type ?? 'simple').trim() || 'simple',
+        status: String(rec.status ?? 'publish').trim() || 'publish',
+        regularPrice: regularPrice && regularPrice > 0 ? regularPrice : null,
+        salePrice: salePrice && salePrice > 0 ? salePrice : null,
+        imageUrl: firstImage,
+      }
+    })
+    .filter((item) => Number.isSafeInteger(item.id) && item.id > 0 && item.name.length > 0)
+
+  const total = Number.parseInt(response.headers.get('x-wp-total') || '', 10)
+  const totalPages = Number.parseInt(response.headers.get('x-wp-totalpages') || '', 10)
+
+  return {
+    items,
+    total: Number.isFinite(total) && total >= 0 ? total : items.length,
+    totalPages: Number.isFinite(totalPages) && totalPages >= 1 ? totalPages : 1,
+  }
+}
+
+export async function updateWooCommerceProductPrice(
+  creds: SiteWooCommerceCredentials,
+  productId: number,
+  prices: { regularPrice: number; salePrice: number | null },
+): Promise<{ id: number; regularPrice: number | null; salePrice: number | null; permalink: string }> {
+  const origin = parseHttpSiteOrigin(creds.siteUrl, 'WooCommerce site URL')
+  if (!Number.isSafeInteger(productId) || productId <= 0) {
+    throw new HTTPException(400, { message: 'ID sản phẩm WooCommerce không hợp lệ' })
+  }
+  const regularPrice = Math.round(prices.regularPrice)
+  if (!Number.isFinite(regularPrice) || regularPrice <= 0) {
+    throw new HTTPException(400, { message: 'Giá gốc phải lớn hơn 0' })
+  }
+  let salePrice: number | null = null
+  if (prices.salePrice !== null && prices.salePrice !== undefined) {
+    const roundedSale = Math.round(prices.salePrice)
+    if (!Number.isFinite(roundedSale) || roundedSale <= 0) {
+      throw new HTTPException(400, { message: 'Giá bán khuyến mãi phải lớn hơn 0' })
+    }
+    if (roundedSale >= regularPrice) {
+      throw new HTTPException(400, { message: 'Giá bán khuyến mãi phải nhỏ hơn giá gốc' })
+    }
+    salePrice = roundedSale
+  }
+
+  const wcAuth = buildBasicAuth(creds.consumerKey, creds.consumerSecret)
+  const payload = {
+    regular_price: String(regularPrice),
+    sale_price: salePrice !== null ? String(salePrice) : '',
+  }
+
+  const response = await fetch(`${origin}/wp-json/wc/v3/products/${productId}`, {
+    method: 'PUT',
+    headers: {
+      authorization: wcAuth,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(25_000),
+  })
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '')
+    throw new Error(`WooCommerce price update failed (${response.status}): ${errText.slice(0, 180)}`)
+  }
+
+  const updated = (await response.json()) as {
+    id?: number
+    regular_price?: unknown
+    sale_price?: unknown
+    permalink?: string
+  }
+
+  return {
+    id: Number(updated.id ?? productId),
+    regularPrice: parseVndPrice(updated.regular_price),
+    salePrice: parseVndPrice(updated.sale_price),
+    permalink: String(updated.permalink ?? '').trim(),
   }
 }

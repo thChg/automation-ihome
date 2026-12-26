@@ -2,7 +2,7 @@ import { HTTPException } from 'hono/http-exception'
 import { json, serializeRow } from '../lib/db'
 import type { CloudflareEnv, JsonRecord } from '../lib/types'
 
-export type IntegrationType = 'GOOGLE' | 'AI' | 'WORDPRESS' | 'ZALO' | 'SERPER'
+export type IntegrationType = 'GOOGLE' | 'AI' | 'WORDPRESS' | 'ZALO' | 'SERPER' | 'BROWSER_RENDERING'
 
 export function encodeBase64Url(bytes: Uint8Array): string {
   let binary = ''

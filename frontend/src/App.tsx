@@ -12,6 +12,7 @@ import { SeoDashboardPage } from './features/seo'
 import { SkillsPage } from './features/skills'
 import { WriterPage } from './features/writer'
 import { ProductsPage } from './features/products'
+import { PricingPage } from './features/pricing'
 
 function AppToaster() {
   const { theme } = useTheme()
@@ -63,6 +64,7 @@ function App() {
             <Route path="/" element={<AutomationPage />} />
             <Route path="/writer" element={<WriterPage />} />
             <Route path="/products" element={<ProductsPage />} />
+            <Route path="/pricing" element={<PricingPage />} />
             <Route path="/seo" element={<SeoDashboardPage />} />
             <Route path="/skills" element={<SkillsPage />} />
             <Route path="/automation/jobs" element={<Navigate to="/" replace />} />

@@ -20,6 +20,7 @@ import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import type {
   AiSkillRecord,
+  CompetitorDomainStatus,
   CompetitorPriceItem,
   CompetitorPriceScanResult,
   CreateProductDraftInput,
@@ -111,11 +112,13 @@ export function ProductCreatePanel({
   const [sourceContent, setSourceContent] = useState('')
 
   const [referencePrice, setReferencePrice] = useState<number | null>(null)
+  const [excludeMarketplaces, setExcludeMarketplaces] = useState(true)
   const [competitorItems, setCompetitorItems] = useState<CompetitorPriceItem[]>([])
   const [scanMeta, setScanMeta] = useState<{
     query: string
     ownDomainExcluded: string | null
     warnings: string[]
+    competitorStatuses?: CompetitorDomainStatus[]
   } | null>(null)
   const [regularPriceText, setRegularPriceText] = useState('')
   const [salePriceText, setSalePriceText] = useState('')
@@ -270,6 +273,8 @@ export function ProductCreatePanel({
       siteId: effectiveSiteId ?? undefined,
       ownDomain: extractOwnDomain(selectedSite),
       referencePrice: referencePrice ?? parsedRegularPrice ?? undefined,
+      scanMode: 'DEEP',
+      excludeMarketplaces,
     })
     if (!result) return
 
@@ -278,6 +283,7 @@ export function ProductCreatePanel({
       query: result.query,
       ownDomainExcluded: result.ownDomainExcluded,
       warnings: result.warnings ?? [],
+      competitorStatuses: result.competitorStatuses ?? [],
     })
     setFormError('')
   }
@@ -802,6 +808,8 @@ export function ProductCreatePanel({
             busy={busy}
             creating={creating}
             scanningPrices={scanningPrices}
+            excludeMarketplaces={excludeMarketplaces}
+            onExcludeMarketplacesChange={setExcludeMarketplaces}
             scanMeta={scanMeta}
             competitorItems={competitorItems}
             competitorSummary={competitorSummary}
