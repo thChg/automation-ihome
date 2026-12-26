@@ -13,6 +13,7 @@ import {
   ensureDefaultSeoSite,
   getSeoSiteById,
   getSiteWooCommerceCredentials,
+  getSiteWordPressCredentials,
   listSeoSites,
   saveSiteWooCommerceCredentials,
   saveSiteWordPressCredentials,
@@ -21,6 +22,7 @@ import {
   type SeoBrandProfile,
 } from '../sites'
 import { verifyWordPressConnection } from '../wp-adapter'
+import { listWordPressCategories } from '../wp-publisher'
 import { assertSiteCanArchive, ensureSeoJobForSite } from './helpers'
 
 export const seoSiteRoutes = new Hono<AppEnv>()
@@ -271,6 +273,24 @@ seoSiteRoutes.get('/sites/:siteId/woocommerce/categories', async (context) => {
   }
 
   const categories = await listWooCommerceCategories(creds)
+  return context.json({ categories })
+})
+
+seoSiteRoutes.get('/sites/:siteId/wordpress/categories', async (context) => {
+  const siteId = parseId(context.req.param('siteId'))
+  if (!siteId) throw new HTTPException(400, { message: 'Invalid siteId' })
+
+  const site = await getSeoSiteById(context.env.DB, siteId)
+  if (!site || site.status !== 'ACTIVE') {
+    throw new HTTPException(404, { message: 'Không tìm thấy website SEO' })
+  }
+
+  const creds = await getSiteWordPressCredentials(context.env, siteId)
+  if (!creds) {
+    throw new HTTPException(400, { message: 'Website chưa kết nối WordPress' })
+  }
+
+  const categories = await listWordPressCategories(creds)
   return context.json({ categories })
 })
 

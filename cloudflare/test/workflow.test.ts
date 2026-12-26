@@ -1072,4 +1072,52 @@ describe('executeSeoOptimizationRun (Multi-site isolation)', () => {
     const hist = sqlite.prepare('SELECT site_id FROM seo_optimization_history WHERE task_id = 220').get() as { site_id: number | null }
     expect(hist.site_id).toBe(2)
   })
+
+  it('aggregates duplicate normalized URLs before upserting gsc_url_snapshots in SYNC_ONLY runs', async () => {
+    const { db, sqlite } = createTestD1()
+    seedJobAndExecution(sqlite, {
+      siteUrl: 'sc-domain:ihomestore.vn',
+      mode: 'SYNC_ONLY',
+      dryRun: true,
+    })
+
+    const env = { DB: db } as unknown as CloudflareEnv
+    const { step } = createFakeStep()
+
+    await executeSeoOptimizationRun(env, { executionId: 10 }, step as never, {
+      now: () => new Date('2026-12-25T00:00:00Z'),
+      getGoogleToken: async () => 'tok',
+      fetchDailyMetrics: async () => [
+        { date: '2026-12-22', clicks: 155, impressions: 7681, ctr: 155 / 7681, position: 7.87 },
+      ],
+      fetchPageMetrics: async (_tok, _siteUrl, startDate) => {
+        if (startDate === '2026-11-25') {
+          return [
+            { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/', clicks: 8, impressions: 495, ctr: 8 / 495, position: 6.0 },
+            { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/#buoc-1', clicks: 0, impressions: 2, ctr: 0, position: 4.5 },
+          ]
+        }
+        return [
+          { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/', clicks: 20, impressions: 300, ctr: 20 / 300, position: 5.5 },
+          { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/?utm_source=fb', clicks: 4, impressions: 20, ctr: 0.2, position: 3.0 },
+        ]
+      },
+      sendZaloSummary: async () => ({ sent: 0, failed: 0 }),
+    })
+
+    const snap = sqlite.prepare(`
+      SELECT url, clicks, impressions, ctr, position, prev_clicks, prev_impressions
+      FROM gsc_url_snapshots
+      WHERE site_url = 'sc-domain:ihomestore.vn' AND period_end_date = '2026-12-22'
+    `).all() as Array<Record<string, unknown>>
+
+    expect(snap).toHaveLength(1)
+    expect(snap[0]?.url).toBe('https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/')
+    expect(snap[0]?.clicks).toBe(8)
+    expect(snap[0]?.impressions).toBe(497)
+    expect(snap[0]?.prev_clicks).toBe(24)
+    expect(snap[0]?.prev_impressions).toBe(320)
+    expect(Number(snap[0]?.ctr)).toBeCloseTo(8 / 497, 6)
+    expect(Number(snap[0]?.position)).toBeCloseTo((6.0 * 495 + 4.5 * 2) / 497, 6)
+  })
 })

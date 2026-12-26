@@ -92,6 +92,7 @@ export type {
   SeoUrlTask,
   UpdateSeoSitePayload,
   WooCommerceCategory,
+  WpCategoryItem,
 } from './seo.api'
 export {
   productsApi,

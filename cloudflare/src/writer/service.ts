@@ -13,11 +13,14 @@ import {
   mapDraftRowToDetail,
   mapDraftRowToListItem,
   normalizeManualSlug,
+  parseCategoryIdsInput,
   parseDraftStatusFilter,
   parseInternalLinksInput,
   parseKeywordsInput,
   parseOptionalTextField,
   parsePositiveIntParam,
+  parseScheduledAtInput,
+  parseScheduleIntervalHoursInput,
   parseSkillOverrideInput,
 } from './mappers'
 import {
@@ -149,7 +152,7 @@ export async function createDrafts(
             throw new HTTPException(400, { message: 'Ghi chú bài viết (brief) phải là chuỗi văn bản.' })
           })()
 
-  const draftInputs: Array<{ keyword: string; brief: string }> = []
+  const draftInputs: Array<{ keyword: string; brief: string; scheduledAt?: string | null }> = []
   if (input.items !== undefined && input.items !== null) {
     if (!Array.isArray(input.items)) {
       throw new HTTPException(400, { message: 'Danh sách bài viết (items) phải là một mảng.' })
@@ -170,7 +173,11 @@ export async function createDrafts(
         typeof rec.brief === 'string' && rec.brief.trim()
           ? rec.brief.trim()
           : defaultBrief
-      draftInputs.push({ keyword: kw, brief: itemBrief })
+      const itemScheduledAt =
+        rec.scheduledAt !== undefined && rec.scheduledAt !== null && rec.scheduledAt !== ''
+          ? parseScheduledAtInput(rec.scheduledAt)
+          : null
+      draftInputs.push({ keyword: kw, brief: itemBrief, scheduledAt: itemScheduledAt })
     }
     if (draftInputs.length === 0) {
       throw new HTTPException(400, { message: 'Vui lòng nhập ít nhất 1 từ khóa.' })
@@ -189,8 +196,14 @@ export async function createDrafts(
   const language = parseOptionalTextField(input.language, 'language', site.brandProfile.language || 'vi')
   const writingStyle = parseOptionalTextField(input.writingStyle, 'writingStyle', 'professional')
   const articleLength = parseOptionalTextField(input.articleLength, 'articleLength', '1500-2500 words')
+  const categoryIds = parseCategoryIdsInput(input.categoryIds)
   const internalLinks = parseInternalLinksInput(input.internalLinks)
   const skillOverride = parseSkillOverrideInput(input.skillOverride)
+  const baseScheduledAtIso = parseScheduledAtInput(input.scheduledAt)
+  const scheduleIntervalHours = parseScheduleIntervalHoursInput(input.scheduleIntervalHours)
+  const autoPublishScheduled = Boolean(input.autoPublishScheduled) && Boolean(baseScheduledAtIso || draftInputs.some((item) => item.scheduledAt))
+  const baseScheduledMs = baseScheduledAtIso ? new Date(baseScheduledAtIso).getTime() : null
+  const intervalMs = scheduleIntervalHours * 60 * 60 * 1000
 
   // Pre-flight check skill bundle size BEFORE inserting rows or queueing workflow
   const bundle = await resolveSkillBundle(env.DB, {
@@ -204,15 +217,19 @@ export async function createDrafts(
   const workflowInstanceId = `draft-batch-${crypto.randomUUID()}`
   const timestamp = nowIso()
 
-  const statements = draftInputs.map((item) =>
-    env.DB.prepare(
+  const statements = draftInputs.map((item, idx) => {
+    const resolvedScheduledAt =
+      item.scheduledAt ??
+      (baseScheduledMs !== null ? new Date(baseScheduledMs + idx * intervalMs).toISOString() : null)
+    const resolvedAutoPublish = resolvedScheduledAt && autoPublishScheduled ? 1 : 0
+    return env.DB.prepare(
       `INSERT INTO seo_article_drafts (
         site_id, keyword, brief, language, writing_style, article_length,
-        internal_links_json, skill_override_mode, requested_skill_ids_json,
+        category_ids_json, internal_links_json, skill_override_mode, requested_skill_ids_json,
         applied_skills_json, status, workflow_instance_id, created_by,
-        created_at, updated_at
+        created_at, updated_at, scheduled_at, auto_publish_scheduled
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?, ?, ?)
       RETURNING *`,
     ).bind(
       site.id,
@@ -221,6 +238,7 @@ export async function createDrafts(
       language,
       writingStyle,
       articleLength,
+      json(categoryIds),
       json(internalLinks),
       skillOverride.mode,
       json(skillOverride.mode === 'CUSTOM' ? skillOverride.skillIds ?? [] : []),
@@ -229,8 +247,10 @@ export async function createDrafts(
       userId,
       timestamp,
       timestamp,
-    ),
-  )
+      resolvedScheduledAt,
+      resolvedAutoPublish,
+    )
+  })
 
   const batchResults = await env.DB.batch<DraftDbRow>(statements)
   const insertedRows: DraftDbRow[] = []
@@ -409,6 +429,11 @@ export async function updateDraft(
     }
   }
 
+  const nextCategoryIds =
+    patch.categoryIds !== undefined
+      ? parseCategoryIdsInput(patch.categoryIds)
+      : existing.categoryIds
+
   const nextArticle: GeneratedArticle = {
     ...currentArticle,
     seoTitle: nextSeoTitle,
@@ -425,6 +450,7 @@ export async function updateDraft(
        SET article_json = ?,
            slug = ?,
            rendered_html = ?,
+           category_ids_json = ?,
            featured_media_id = ?,
            featured_media_url = ?,
            updated_at = ?
@@ -434,6 +460,7 @@ export async function updateDraft(
       json(nextArticle),
       nextSlug,
       nextRenderedHtml,
+      json(nextCategoryIds),
       nextFeaturedMediaId,
       nextFeaturedMediaUrl,
       timestamp,
@@ -493,6 +520,10 @@ export async function regenerateDraft(
   const nextLanguage = parseOptionalTextField(input.language, 'language', existing.language)
   const nextWritingStyle = parseOptionalTextField(input.writingStyle, 'writingStyle', existing.writingStyle)
   const nextArticleLength = parseOptionalTextField(input.articleLength, 'articleLength', existing.articleLength)
+  const nextCategoryIds =
+    input.categoryIds !== undefined
+      ? parseCategoryIdsInput(input.categoryIds)
+      : existing.categoryIds
   const nextInternalLinks =
     input.internalLinks !== undefined
       ? parseInternalLinksInput(input.internalLinks)
@@ -520,6 +551,7 @@ export async function regenerateDraft(
          language = ?,
          writing_style = ?,
          article_length = ?,
+         category_ids_json = ?,
          internal_links_json = ?,
          skill_override_mode = ?,
          requested_skill_ids_json = ?,
@@ -535,6 +567,7 @@ export async function regenerateDraft(
       nextLanguage,
       nextWritingStyle,
       nextArticleLength,
+      json(nextCategoryIds),
       json(nextInternalLinks),
       nextSkillOverride.mode,
       json(nextSkillOverride.mode === 'CUSTOM' ? nextSkillOverride.skillIds ?? [] : []),

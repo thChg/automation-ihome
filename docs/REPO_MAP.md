@@ -31,6 +31,7 @@
 | POST | `/api/automation/seo/sites/:siteId/wordpress` | `cloudflare/src/seo/routes/sites.ts` |
 | POST | `/api/automation/seo/sites/:siteId/woocommerce` | `cloudflare/src/seo/routes/sites.ts` |
 | GET | `/api/automation/seo/sites/:siteId/woocommerce/categories` | `cloudflare/src/seo/routes/sites.ts` |
+| GET | `/api/automation/seo/sites/:siteId/wordpress/categories` | `cloudflare/src/seo/routes/sites.ts` |
 | DELETE | `/api/automation/seo/sites/:siteId` | `cloudflare/src/seo/routes/sites.ts` |
 | GET | `/api/automation/seo/config` | `cloudflare/src/seo/routes/config.ts` |
 | PATCH | `/api/automation/seo/config` | `cloudflare/src/seo/routes/config.ts` |
@@ -158,7 +159,7 @@
 - `cloudflare/src/seo/routes/`: `config.ts`, `helpers.ts`, `history.ts`, `runs.ts`, `sites.ts`, `tasks.ts`
 - `cloudflare/src/skills/`: `bindings.ts`, `compiler.ts`, `import.ts`, `parser.ts`, `resolver.ts`, `routes.ts`, `service.ts`, `types.ts`, `validators.ts`
 - `cloudflare/src/users/`: `routes.ts`
-- `cloudflare/src/writer/`: `mappers.ts`, `publish.ts`, `routes.ts`, `service.ts`, `topic-suggestions.ts`, `types.ts`, `workflow-prompts.ts`, `workflow-sanitize.ts`, `workflow.ts`
+- `cloudflare/src/writer/`: `intent.ts`, `mappers.ts`, `publish.ts`, `routes.ts`, `service.ts`, `topic-suggestions.ts`, `types.ts`, `workflow-prompts.ts`, `workflow-sanitize.ts`, `workflow.ts`
 
 ## 6. Frontend API & Feature Modules (`frontend/src/`)
 

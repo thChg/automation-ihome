@@ -1,6 +1,16 @@
-import { BookOpen, RefreshCw } from 'lucide-react'
+import { BookOpen, Plus, RefreshCw } from 'lucide-react'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Button, PageHeader } from '../../components/ui'
+import {
+  Button,
+  PageHeader,
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '../../components/ui'
 import { buttonVariants } from '../../components/ui/button-variants'
 import { useWriterPage } from './useWriterPage'
 import { WriterCreateCard } from './WriterCreateCard'
@@ -9,8 +19,10 @@ import { WriterPreviewPane } from './WriterPreviewPane'
 import { WriterRegenerateDialog } from './WriterRegenerateDialog'
 
 export function WriterPage() {
+  const [createSheetOpen, setCreateSheetOpen] = useState(false)
   const {
     activeSites,
+    wpCategoriesBySite,
     defaultSiteId,
     siteMap,
     skills,
@@ -48,11 +60,11 @@ export function WriterPage() {
   const selectedSite = selectedDraft ? siteMap.get(selectedDraft.siteId) ?? null : null
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         eyebrow="Biên tập nội dung AI"
         title="Viết bài SEO trực tiếp"
-        description="Nhập 1 từ khóa hoặc dán nhiều dòng, áp dụng Bộ Skill của website, kiểm tra chuẩn Rank Math trực tiếp và đẩy bài lên WordPress."
+        description="Duyệt bản nháp nhanh, kiểm tra SEO Rank Math gọn theo tab và hẹn giờ đẩy lên WordPress."
         actions={
           <>
             <Link to="/skills" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
@@ -69,21 +81,21 @@ export function WriterPage() {
               <RefreshCw className="h-3.5 w-3.5" />
               Làm mới
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setCreateSheetOpen(true)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tạo bài SEO mới
+            </Button>
           </>
         }
       />
 
-      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[380px_minmax(0,1fr)]">
-        {/* Left column: Create card + Recent drafts list */}
-        <div className="space-y-4">
-          <WriterCreateCard
-            activeSites={activeSites}
-            defaultSiteId={defaultSiteId}
-            skills={skills}
-            creating={creating}
-            onCreateDrafts={createDrafts}
-          />
-
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[290px_minmax(0,1fr)] xl:grid-cols-[310px_minmax(0,1fr)]">
+        {/* Left column: Compact sticky recent drafts list */}
+        <div className="lg:sticky lg:top-4">
           <WriterDraftList
             drafts={drafts}
             activeSites={activeSites}
@@ -101,12 +113,13 @@ export function WriterPage() {
           />
         </div>
 
-        {/* Right column: Rank Math Preview & Editor */}
+        {/* Right column: Spacious tabbed Rank Math Preview & Editor */}
         <div className="min-w-0">
           <WriterPreviewPane
             draft={selectedDraft}
             draftRevision={draftRevision}
             site={selectedSite}
+            wpCategories={selectedDraft ? wpCategoriesBySite[selectedDraft.siteId] ?? [] : []}
             loading={loadingDetail || (loadingInitial && selectedDraftId !== null)}
             saving={saving}
             publishing={publishing}
@@ -119,6 +132,34 @@ export function WriterPage() {
           />
         </div>
       </div>
+
+      {/* Slide-over Drawer for creating new SEO drafts */}
+      <Sheet open={createSheetOpen} onOpenChange={setCreateSheetOpen}>
+        <SheetContent side="right" className="w-full sm:max-w-xl">
+          <SheetHeader>
+            <SheetTitle>Tạo bài SEO mới</SheetTitle>
+            <SheetDescription>
+              Nhập 1 từ khóa hoặc dán nhiều dòng, chọn Bộ Skill và chuyên mục WordPress để AI bắt đầu viết bài.
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="p-4">
+            <WriterCreateCard
+              activeSites={activeSites}
+              wpCategoriesBySite={wpCategoriesBySite}
+              defaultSiteId={defaultSiteId}
+              skills={skills}
+              creating={creating}
+              onCreateDrafts={async (payload) => {
+                const res = await createDrafts(payload)
+                if (res) {
+                  setCreateSheetOpen(false)
+                }
+                return res
+              }}
+            />
+          </SheetBody>
+        </SheetContent>
+      </Sheet>
 
       <WriterRegenerateDialog
         open={regenerateDialogOpen}

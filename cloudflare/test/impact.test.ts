@@ -201,6 +201,69 @@ describe('syncDraftTrackedArticles & recordTrackedArticle', () => {
       wp_status: 'draft',
     })
   })
+
+  it('preserves future status and keeps seo_article_drafts synced when scheduled posts stay future or publish', async () => {
+    const { db, sqlite } = createTestD1()
+    const now = '2026-12-23T13:34:00.000Z'
+
+    sqlite.prepare(`
+      INSERT INTO seo_sites (id, slug, name, gsc_site_url, wp_site_url, is_default, status, created_by, created_at, updated_at)
+      VALUES (1, 'ihomestore', 'iHome Store', 'sc-domain:ihomestore.vn', 'https://ihomestore.vn', 1, 'ACTIVE', 1, ?, ?)
+    `).run(now, now)
+
+    sqlite.prepare(`
+      INSERT INTO seo_article_drafts
+        (site_id, keyword, slug, status, wp_post_id, wp_url, wp_status, created_at, updated_at, published_at)
+      VALUES
+        (1, 'kw future', 'kw-future', 'PUBLISHED', 701, 'https://ihomestore.vn/?p=701', 'future', ?, ?, ?),
+        (1, 'kw live', 'kw-live', 'PUBLISHED', 702, 'https://ihomestore.vn/?p=702', 'future', ?, ?, ?)
+    `).run(now, now, now, now, now, now)
+
+    await recordTrackedArticle(db, {
+      siteId: 1,
+      executionId: null,
+      wpPostId: 701,
+      url: 'https://ihomestore.vn/?p=701',
+      title: 'Bài hẹn lịch 1',
+      focusKeyword: 'kw future',
+      wpStatus: 'future',
+    })
+    await recordTrackedArticle(db, {
+      siteId: 1,
+      executionId: null,
+      wpPostId: 702,
+      url: 'https://ihomestore.vn/?p=702',
+      title: 'Bài hẹn lịch 2',
+      focusKeyword: 'kw live',
+      wpStatus: 'future',
+    })
+
+    const adapter: WordPressSeoAdapter = {
+      resolveAndFetchByUrl: vi.fn(async () => null),
+      resolvePostStatusById: vi.fn(async (id: number) =>
+        id === 701
+          ? { status: 'future', link: 'https://ihomestore.vn/?p=701', title: 'Bài hẹn lịch 1' }
+          : { status: 'publish', link: 'https://ihomestore.vn/bai-hen-lich-2', title: 'Bài hẹn lịch 2' },
+      ),
+      updateSeoMeta: vi.fn(async () => {}),
+      updatePostContent: vi.fn(async () => {}),
+      analyzePostSeo: vi.fn(async () => ({})),
+      purgePostCache: vi.fn(async () => {}),
+    }
+
+    const res = await syncDraftTrackedArticles(db, adapter, 10, 1)
+    expect(res).toEqual({ checked: 2, promoted: 1 })
+
+    const tracked701 = sqlite.prepare('SELECT wp_status, url FROM seo_tracked_articles WHERE wp_post_id = 701').get() as { wp_status: string; url: string }
+    const tracked702 = sqlite.prepare('SELECT wp_status, url FROM seo_tracked_articles WHERE wp_post_id = 702').get() as { wp_status: string; url: string }
+    expect(tracked701).toEqual({ wp_status: 'future', url: 'https://ihomestore.vn/?p=701' })
+    expect(tracked702).toEqual({ wp_status: 'publish', url: 'https://ihomestore.vn/bai-hen-lich-2/' })
+
+    const draft701 = sqlite.prepare('SELECT wp_status, wp_url FROM seo_article_drafts WHERE wp_post_id = 701').get() as { wp_status: string; wp_url: string }
+    const draft702 = sqlite.prepare('SELECT wp_status, wp_url FROM seo_article_drafts WHERE wp_post_id = 702').get() as { wp_status: string; wp_url: string }
+    expect(draft701).toEqual({ wp_status: 'future', wp_url: 'https://ihomestore.vn/?p=701' })
+    expect(draft702).toEqual({ wp_status: 'publish', wp_url: 'https://ihomestore.vn/bai-hen-lich-2/' })
+  })
 })
 
 describe('evaluatePending28DayImpacts', () => {

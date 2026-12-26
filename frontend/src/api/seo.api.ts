@@ -101,6 +101,14 @@ export interface WooCommerceCategory {
   count: number
 }
 
+export interface WpCategoryItem {
+  id: number
+  name: string
+  slug: string
+  parent: number
+  count: number
+}
+
 export interface SaveSiteWooCommercePayload {
   consumerKey: string
   consumerSecret: string
@@ -326,7 +334,7 @@ export interface SeoTrackedArticle {
   url: string
   title: string
   focusKeyword: string | null
-  wpStatus: 'draft' | 'publish' | 'trash'
+  wpStatus: 'draft' | 'future' | 'publish' | 'trash'
   lastSyncedAt: string | null
   publishedAt: string
   clicks: number | null
@@ -353,6 +361,8 @@ export const seoApi = {
     apiClient.post<SaveSiteWooCommerceResponse>(`/automation/seo/sites/${siteId}/woocommerce`, payload),
   listSiteWooCommerceCategories: (siteId: number) =>
     apiClient.get<{ categories: WooCommerceCategory[] }>(`/automation/seo/sites/${siteId}/woocommerce/categories`),
+  listWordPressCategories: (siteId: number) =>
+    apiClient.get<{ categories: WpCategoryItem[] }>(`/automation/seo/sites/${siteId}/wordpress/categories`),
   deleteSite: (siteId: number) => apiClient.delete<SeoSite>(`/automation/seo/sites/${siteId}`),
   getConfig: (siteId?: number) =>
     apiClient.get<SeoConfigResponse>(withSiteIdQuery('/automation/seo/config', siteId)),

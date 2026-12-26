@@ -88,7 +88,7 @@ describe('wp-publisher', () => {
     expect(html).toContain('<h2>Tiêu chí lực hút</h2>')
     expect(html).toContain('<h3>Dung lượng pin</h3>')
     expect(html).toContain('<h2>Câu hỏi thường gặp</h2>')
-    expect(html).toContain('<h2>Xem thêm tại iHome Store</h2>')
+    expect(html).toContain('<p><strong>Tham khảo thêm tại iHome Store:</strong></p>')
     expect(html).toContain('https://ihomestore.vn/sua-robot/')
   })
 

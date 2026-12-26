@@ -16,6 +16,8 @@ async function resolveTrackedArticleSiteId(
   return row?.id ?? null
 }
 
+export type TrackedArticleWpStatus = 'draft' | 'future' | 'publish' | 'trash'
+
 export async function recordTrackedArticle(
   db: D1Database,
   input: {
@@ -25,7 +27,7 @@ export async function recordTrackedArticle(
     url: string
     title: string
     focusKeyword: string | null
-    wpStatus: 'draft' | 'publish' | 'trash'
+    wpStatus: TrackedArticleWpStatus
   },
 ): Promise<void> {
   const ts = nowIso()
@@ -126,12 +128,12 @@ export async function syncDraftTrackedArticles(
   bindings.push(Math.min(20, Math.max(1, limit)))
 
   const rows = await db.prepare(`
-    SELECT id, wp_post_id, url, title
+    SELECT id, site_id, wp_post_id, url, title
     FROM seo_tracked_articles
     WHERE ${conditions.join(' AND ')}
     ORDER BY COALESCE(last_synced_at, published_at) ASC, id ASC
     LIMIT ?
-  `).bind(...bindings).all<{ id: number; wp_post_id: number; url: string; title: string }>()
+  `).bind(...bindings).all<{ id: number; site_id: number | null; wp_post_id: number; url: string; title: string }>()
 
   let checked = 0
   let promoted = 0
@@ -156,12 +158,27 @@ export async function syncDraftTrackedArticles(
           SET url = ?, title = COALESCE(NULLIF(?, ''), title), wp_status = 'publish', last_synced_at = ?, published_at = ?
           WHERE id = ?
         `).bind(normalizedUrl, live.title, ts, ts, row.id).run()
+        if (row.site_id !== null) {
+          await db.prepare(`
+            UPDATE seo_article_drafts
+            SET wp_status = 'publish', wp_url = ?, updated_at = ?
+            WHERE site_id = ? AND wp_post_id = ? AND status = 'PUBLISHED' AND COALESCE(wp_status, '') != 'publish'
+          `).bind(normalizedUrl, ts, row.site_id, row.wp_post_id).run()
+        }
         promoted += 1
       } else {
-        const nextStatus = live.status === 'trash' ? 'trash' : 'draft'
+        const nextStatus: TrackedArticleWpStatus =
+          live.status === 'trash' ? 'trash' : live.status === 'future' ? 'future' : 'draft'
         await db.prepare(`
           UPDATE seo_tracked_articles SET wp_status = ?, last_synced_at = ? WHERE id = ?
         `).bind(nextStatus, ts, row.id).run()
+        if (row.site_id !== null && (nextStatus === 'future' || nextStatus === 'draft')) {
+          await db.prepare(`
+            UPDATE seo_article_drafts
+            SET wp_status = ?, updated_at = ?
+            WHERE site_id = ? AND wp_post_id = ? AND status = 'PUBLISHED' AND COALESCE(wp_status, '') != ?
+          `).bind(nextStatus, ts, row.site_id, row.wp_post_id, nextStatus).run()
+        }
       }
     } catch {
       // non-blocking per article so one WP error never aborts GSC sync

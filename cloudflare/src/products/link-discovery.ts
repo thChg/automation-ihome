@@ -22,6 +22,7 @@ export interface DiscoverVerifiedProductLinksParams {
   productName: string
   specs?: Array<{ name: string; value: string }>
   categoryIds?: number[]
+  includeCategorySiblings?: boolean
   sourceUrl?: string
   competitorDomains?: string[]
 }
@@ -68,6 +69,13 @@ function stripBasicHtml(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
 }
+
+const BLOG_SEARCH_STOP_WORDS = new Set([
+  'mua', 'cu', 'moi', 'gia', 'tot', 're', 'kinh', 'nghiem', 'cach', 'chon',
+  'danh', 'review', 'huong', 'dan', 'kiem', 'tra', 'co', 'nen', 'khong',
+  'cho', 'nha', 'la', 'gi', 'cac', 'buoc', 'luu', 'truoc', 'khi', 'sau',
+  'va', 'hay', 'hoac', 'top', 'so', 'sanh', 'tai', 'nam', 'dung', 'voi',
+])
 
 export async function discoverVerifiedProductLinks(
   params: DiscoverVerifiedProductLinksParams,
@@ -151,25 +159,85 @@ export async function discoverVerifiedProductLinks(
         ),
         accept: 'application/json',
       }
-      const catFilter = categoryIds.length > 0 ? `&category=${categoryIds[0]}` : ''
-      const prodRes = await fetch(
-        `${origin}/wp-json/wc/v3/products?status=publish&per_page=4${catFilter}`,
-        { headers: wcHeaders, signal: AbortSignal.timeout(8_000) },
-      )
-      if (prodRes.ok) {
-        const prods = (await prodRes.json()) as unknown
-        if (Array.isArray(prods)) {
-          const targetLower = params.productName.trim().toLowerCase()
-          let addedProducts = 0
-          for (const item of prods) {
-            if (addedProducts >= 2) break
-            const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
-            const prodName = typeof rec.name === 'string' ? rec.name.trim() : ''
-            if (!prodName || prodName.toLowerCase() === targetLower) continue
-            const beforeCount = internalLinks.length
-            addInternal(rec.permalink, prodName, 'product')
-            if (internalLinks.length > beforeCount) {
-              addedProducts += 1
+      const rawTokens = tokenizeVietnameseForMatch(params.productName)
+      const searchTokens = rawTokens.filter((token) => !BLOG_SEARCH_STOP_WORDS.has(token))
+      const shouldQuery = categoryIds.length > 0 || searchTokens.length > 0
+
+      if (shouldQuery) {
+        const catFilter = categoryIds.length > 0 ? `&category=${categoryIds[0]}` : ''
+        const searchFilter =
+          categoryIds.length === 0
+            ? `&search=${encodeURIComponent(searchTokens.slice(0, 4).join(' '))}`
+            : ''
+        const perPage = categoryIds.length > 0 ? 4 : 6
+        const prodRes = await fetch(
+          `${origin}/wp-json/wc/v3/products?status=publish&per_page=${perPage}${catFilter}${searchFilter}`,
+          { headers: wcHeaders, signal: AbortSignal.timeout(8_000) },
+        )
+        if (prodRes.ok) {
+          const prods = (await prodRes.json()) as unknown
+          if (Array.isArray(prods)) {
+            const targetLower = params.productName.trim().toLowerCase()
+            const searchTokenSet = new Set(searchTokens)
+            let addedProducts = 0
+            let matchedCategoryId: number | null = null
+            const matchedProductIds = new Set<number>()
+            for (const item of prods) {
+              if (addedProducts >= 2) break
+              const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+              const prodName = typeof rec.name === 'string' ? rec.name.trim() : ''
+              if (!prodName || prodName.toLowerCase() === targetLower) continue
+              if (categoryIds.length === 0 && searchTokenSet.size > 0) {
+                const prodTokens = tokenizeVietnameseForMatch(prodName)
+                const hasOverlap = prodTokens.some((token) => searchTokenSet.has(token))
+                if (!hasOverlap) continue
+              }
+              const beforeCount = internalLinks.length
+              addInternal(rec.permalink, prodName, 'product')
+              if (internalLinks.length > beforeCount) {
+                addedProducts += 1
+                if (typeof rec.id === 'number' && Number.isSafeInteger(rec.id)) {
+                  matchedProductIds.add(rec.id)
+                }
+                if (matchedCategoryId === null && Array.isArray(rec.categories) && rec.categories.length > 0) {
+                  const firstCat = rec.categories[0] as Record<string, unknown> | undefined
+                  const catId = Number(firstCat?.id)
+                  if (Number.isSafeInteger(catId) && catId > 0) {
+                    matchedCategoryId = catId
+                  }
+                }
+              }
+            }
+
+            // Step 2b (Sequential): For comparison / buying-guide articles, fetch 1-2 alternative products from the same category
+            if (params.includeCategorySiblings && categoryIds.length === 0 && matchedCategoryId !== null) {
+              try {
+                const sibRes = await fetch(
+                  `${origin}/wp-json/wc/v3/products?status=publish&category=${matchedCategoryId}&per_page=6`,
+                  { headers: wcHeaders, signal: AbortSignal.timeout(8_000) },
+                )
+                if (sibRes.ok) {
+                  const siblings = (await sibRes.json()) as unknown
+                  if (Array.isArray(siblings)) {
+                    let addedSiblings = 0
+                    for (const entry of siblings) {
+                      if (addedSiblings >= 2) break
+                      const sRec = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+                      const sibId = Number(sRec.id)
+                      if (Number.isSafeInteger(sibId) && matchedProductIds.has(sibId)) continue
+                      const sibName = typeof sRec.name === 'string' ? sRec.name.trim() : ''
+                      if (!sibName || sibName.toLowerCase() === targetLower) continue
+                      const beforeSib = internalLinks.length
+                      addInternal(sRec.permalink, sibName, 'product')
+                      if (internalLinks.length > beforeSib) {
+                        addedSiblings += 1
+                      }
+                    }
+                  }
+                }
+              } catch {
+                // Non-fatal: continue discovery
+              }
             }
           }
         }
@@ -216,30 +284,46 @@ export async function discoverVerifiedProductLinks(
     }
   }
 
-  // Step 3b (Sequential): Related published blog posts via WP REST (same brand/topic)
+  // Step 3b (Sequential): Related published blog posts via WP REST (relevance-scored)
   if (origin && params.productName.trim()) {
     try {
-      const searchTerms = tokenizeVietnameseForMatch(params.productName).slice(0, 3).join(' ')
+      const topicTokens = tokenizeVietnameseForMatch(params.productName).filter(
+        (token) => !BLOG_SEARCH_STOP_WORDS.has(token),
+      )
+      const searchTerms = topicTokens.slice(0, 3).join(' ')
       if (searchTerms) {
         const postsRes = await fetch(
-          `${origin}/wp-json/wp/v2/posts?status=publish&search=${encodeURIComponent(searchTerms)}&per_page=3&_fields=id,title,link`,
+          `${origin}/wp-json/wp/v2/posts?status=publish&search=${encodeURIComponent(searchTerms)}&per_page=6&_fields=id,title,link`,
           { headers: wpHeaders, signal: AbortSignal.timeout(8_000) },
         )
         if (postsRes.ok) {
           const posts = (await postsRes.json()) as unknown
           if (Array.isArray(posts)) {
+            const topicSet = new Set(topicTokens)
+            const scored = posts
+              .map((item) => {
+                const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+                const titleObj = (rec.title && typeof rec.title === 'object' ? rec.title : {}) as Record<
+                  string,
+                  unknown
+                >
+                const titleText = typeof titleObj.rendered === 'string' ? stripBasicHtml(titleObj.rendered) : ''
+                if (!titleText) return null
+                const titleTokens = tokenizeVietnameseForMatch(titleText)
+                const score = titleTokens.reduce(
+                  (acc, t) => acc + (topicSet.has(t) ? (/\d/.test(t) ? 3 : 1) : 0),
+                  0,
+                )
+                return { link: rec.link, titleText, score }
+              })
+              .filter((x): x is { link: unknown; titleText: string; score: number } => x !== null && x.score > 0)
+              .sort((a, b) => b.score - a.score)
+
             let addedPosts = 0
-            for (const item of posts) {
+            for (const item of scored) {
               if (addedPosts >= 2) break
-              const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
-              const titleObj = (rec.title && typeof rec.title === 'object' ? rec.title : {}) as Record<
-                string,
-                unknown
-              >
-              const titleText = typeof titleObj.rendered === 'string' ? stripBasicHtml(titleObj.rendered) : ''
-              if (!titleText) continue
               const beforeCount = internalLinks.length
-              addInternal(rec.link, titleText, 'post')
+              addInternal(item.link, item.titleText, 'post')
               if (internalLinks.length > beforeCount) {
                 addedPosts += 1
               }

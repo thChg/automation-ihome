@@ -5,8 +5,21 @@ import type { CompiledPromptResult } from '../skills/types'
 import type { CloudflareEnv } from '../lib/types'
 import { analyzeUrlWithAi, type AnalyzeUrlInput, type AnalyzeUrlOutput } from './ai'
 import { applyTaskToWordPress, sendZaloRunSummary } from './apply'
-import { addIsoDays, classifyAndRankCandidates, classifyUrlIssue, computeGscPeriods, computeGscPeriodsFromEndDate, fetchGscDailySiteMetrics, fetchGscPageMetrics, fetchGscTopQueriesForUrl, type GscDailyMetric, type GscPageMetric, type GscQueryMetric } from './gsc'
-import { normalizeSeoUrl, validateSeoProposal } from './guardrails'
+import {
+  addIsoDays,
+  aggregateGscPageMetricsByNormalizedUrl,
+  classifyAndRankCandidates,
+  classifyUrlIssue,
+  computeGscPeriods,
+  computeGscPeriodsFromEndDate,
+  fetchGscDailySiteMetrics,
+  fetchGscPageMetrics,
+  fetchGscTopQueriesForUrl,
+  type GscDailyMetric,
+  type GscPageMetric,
+  type GscQueryMetric,
+} from './gsc'
+import { validateSeoProposal } from './guardrails'
 import { updateRunStepProgress } from './progress'
 import { addSeoTaskLog, isRunCancelled } from './run-lock'
 import { getSeoSiteById, resolveSeoSite, type SeoBrandProfile, type SeoSiteRecord } from './sites'
@@ -224,26 +237,21 @@ export async function syncGscAndCreateTasks(
     )
   }
 
-  const currentPages: GscPageMetric[] = await fetchPages(accessToken, config.siteUrl, periods.currentStart, periods.currentEnd)
-  const prevPages: GscPageMetric[] = await fetchPages(accessToken, config.siteUrl, periods.prevStart, periods.prevEnd)
+  const currentPages: GscPageMetric[] = aggregateGscPageMetricsByNormalizedUrl(
+    await fetchPages(accessToken, config.siteUrl, periods.currentStart, periods.currentEnd),
+  )
+  const prevPages: GscPageMetric[] = aggregateGscPageMetricsByNormalizedUrl(
+    await fetchPages(accessToken, config.siteUrl, periods.prevStart, periods.prevEnd),
+  )
 
   const prevByNorm = new Map<string, GscPageMetric>()
   for (const row of prevPages) {
-    try {
-      prevByNorm.set(normalizeSeoUrl(row.url), row)
-    } catch {
-      // ignore invalid URL
-    }
+    prevByNorm.set(row.url, row)
   }
 
   const snapshotStmts = []
   for (const row of currentPages) {
-    let norm: string
-    try {
-      norm = normalizeSeoUrl(row.url)
-    } catch {
-      continue
-    }
+    const norm = row.url
     const prev = prevByNorm.get(norm) || { clicks: 0, impressions: 0, ctr: 0, position: 0 }
     const classified = classifyUrlIssue(row, prev, config)
     snapshotStmts.push(

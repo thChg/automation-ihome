@@ -23,6 +23,16 @@ export const LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> =
   { value: 'en', label: 'Tiếng Anh' },
 ]
 
+export const SCHEDULE_INTERVAL_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '24', label: 'Cách nhau 1 ngày (24 giờ)' },
+  { value: '48', label: 'Cách nhau 2 ngày (48 giờ)' },
+  { value: '12', label: 'Cách nhau 12 giờ' },
+  { value: '6', label: 'Cách nhau 6 giờ' },
+  { value: '2', label: 'Cách nhau 2 giờ' },
+  { value: '1', label: 'Cách nhau 1 giờ' },
+  { value: '0', label: 'Cùng một giờ' },
+]
+
 export const DRAFT_STATUS_META: Record<
   SeoDraftStatus,
   { label: string; badgeVariant: 'secondary' | 'info' | 'warning' | 'success' | 'destructive' }
@@ -68,6 +78,7 @@ export function toWriterListItem(detail: SeoDraftDetail): SeoDraftListItem {
     language: detail.language,
     writingStyle: detail.writingStyle,
     articleLength: detail.articleLength,
+    categoryIds: detail.categoryIds,
     internalLinks: detail.internalLinks,
     skillOverride: detail.skillOverride,
     appliedSkills: detail.appliedSkills,
@@ -91,5 +102,7 @@ export function toWriterListItem(detail: SeoDraftDetail): SeoDraftListItem {
     createdAt: detail.createdAt,
     updatedAt: detail.updatedAt,
     publishedAt: detail.publishedAt,
+    scheduledAt: detail.scheduledAt,
+    autoPublishScheduled: detail.autoPublishScheduled,
   }
 }

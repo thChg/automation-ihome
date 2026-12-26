@@ -43,6 +43,7 @@ export interface GeneratedArticle {
   metaDescription: string
   seoKeywords: string[]
   faq?: GeneratedArticleFaqItem[]
+  warnings?: string[]
 }
 
 export interface ArticleInlineImageItem {
@@ -94,6 +95,7 @@ export interface SeoDraftListItem {
   language: string
   writingStyle: string
   articleLength: string
+  categoryIds: number[]
   internalLinks: InternalLinkItem[]
   skillOverride: SkillOverride
   appliedSkills: AppliedSkillSnapshot[]
@@ -117,6 +119,8 @@ export interface SeoDraftListItem {
   createdAt: string
   updatedAt: string
   publishedAt: string | null
+  scheduledAt: string | null
+  autoPublishScheduled: boolean
 }
 
 export interface SeoDraftDetail extends SeoDraftListItem {
@@ -143,8 +147,12 @@ export interface CreateDraftsPayload {
   language?: string
   writingStyle?: string
   articleLength?: string
+  categoryIds?: number[]
   internalLinks?: InternalLinkItem[]
   skillOverride?: SkillOverride
+  scheduledAt?: string
+  scheduleIntervalHours?: number
+  autoPublishScheduled?: boolean
 }
 
 export interface CreateDraftsResponse {
@@ -164,6 +172,7 @@ export interface UpdateDraftPayload {
   renderedHtml?: string
   featuredMediaId?: number | null
   featuredMediaUrl?: string | null
+  categoryIds?: number[]
 }
 
 export interface RegenerateDraftPayload {
@@ -172,6 +181,7 @@ export interface RegenerateDraftPayload {
   articleLength?: string
   writingStyle?: string
   language?: string
+  categoryIds?: number[]
   internalLinks?: InternalLinkItem[]
 }
 

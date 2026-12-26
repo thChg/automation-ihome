@@ -16,6 +16,22 @@ interface SeoTrackedArticlesTableProps {
   articles: SeoTrackedArticle[]
 }
 
+function trackedArticleStatusBadge(wpStatus: SeoTrackedArticle['wpStatus']): {
+  label: string
+  variant: 'success' | 'info' | 'warning' | 'destructive'
+} {
+  switch (wpStatus) {
+    case 'publish':
+      return { label: 'Đã đăng', variant: 'success' }
+    case 'future':
+      return { label: 'Hẹn lịch', variant: 'info' }
+    case 'trash':
+      return { label: 'Đã xóa', variant: 'destructive' }
+    default:
+      return { label: 'Bản nháp', variant: 'warning' }
+  }
+}
+
 export function SeoTrackedArticlesTable({ articles }: SeoTrackedArticlesTableProps) {
   if (articles.length === 0) {
     return (
@@ -57,7 +73,14 @@ export function SeoTrackedArticlesTable({ articles }: SeoTrackedArticlesTablePro
                 <p className="truncate font-mono text-[11px] text-muted-foreground">{art.url}</p>
               </TableCell>
               <TableCell>
-                <Badge variant={art.wpStatus === 'publish' ? 'success' : 'warning'}>{art.wpStatus}</Badge>
+                {(() => {
+                  const statusBadge = trackedArticleStatusBadge(art.wpStatus)
+                  return (
+                    <Badge variant={statusBadge.variant} title={art.wpStatus}>
+                      {statusBadge.label}
+                    </Badge>
+                  )
+                })()}
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">{art.focusKeyword || '—'}</TableCell>
               <TableCell className="text-right text-xs font-medium tabular-nums">

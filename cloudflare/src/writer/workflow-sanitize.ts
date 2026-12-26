@@ -1,16 +1,34 @@
 import { requestAiChatJson, type AiTokenUsage } from '../lib/ai-client'
 import type { VerifiedProductLinkItem } from '../products/wc-client'
-import { countPlainTextWords } from '../products/workflow'
+import { countPlainTextWords } from '../products/workflow-audit'
 import type { ArticleInlineImageItem, WordPressMediaCandidate } from '../seo/wp-media'
 import type { GeneratedArticle } from '../seo/wp-publisher'
 import type { CloudflareEnv } from '../lib/types'
+import { getArticleIntentMeta, type ArticleIntent } from './intent'
 import { extractDomainHost } from './workflow-prompts'
 
 const META_LEAKAGE_RE =
-  /(?:dữ liệu hiện có\s*(?:không|chưa)|(?:thông tin|tài liệu)\s*nguồn\s*(?:không|chưa)\s*(?:nêu|đề cập|xác nhận|ghi)|chưa có dữ liệu\s*(?:xác nhận|đo))/iu
+  /(?:dữ liệu hiện có\s*(?:không|chưa)|(?:thông tin|tài liệu)\s*nguồn\s*(?:không|chưa)\s*(?:nêu|đề cập|xác nhận|ghi)|chưa có dữ liệu\s*(?:xác nhận|đo)|không\s+phải\s+kết\s+quả\s+đo|không\s+phải\s+căn\s+cứ\s+để\s+kết\s+luận|chênh\s+lệch\s+giữa\s+hai\s+mức\s+giá\s+của\s+máy\s+mới)/iu
+
+const HARDCODED_PRICE_RE =
+  /\d{1,3}(?:[.,]\d{3}){2,}\s*(?:₫|đ|vnd|vnđ)/iu
+
+const USED_SECTION_HEADING_RE =
+  /(?:định\s+giá\s+máy\s+cũ|mua\s+máy\s+cũ|máy\s+đã\s+qua\s+sử\s+dụng|giá\s+máy\s+cũ)/iu
 
 const PASSIVE_SELLER_TONE_RE =
   /(?:khi mua,\s*hãy\s+(?:đối chiếu|hỏi)|hãy\s+hỏi\s+về\s+(?:điều kiện\s+)?bảo hành|hỏi\s+về\s+hướng dẫn sử dụng)/iu
+
+const HEDGING_PHRASE_RE =
+  /(?:nếu\s+còn\s+đọc\s+được|nếu\s+giấy\s+tờ\s+có\s+ghi|nếu\s+ứng\s+dụng\s+hiển\s+thị|theo\s+hướng\s+dẫn\s+sử\s+dụng|là\s+dấu\s+hiệu\s+hữu\s+ích|chỉ\s+đáng\s+cân\s+nhắc\s+khi|vai\s+trò\s+được\s+mô\s+tả)/giu
+
+const GUIDE_TITLE_INTENT_RE =
+  /(?:kinh\s*nghiệm|hướng\s*dẫn|checklist|kiểm\s*tra|cách\s|lưu\s*ý|tiêu\s*chí|bước|top\s)/iu
+
+const STANDALONE_NUMBER_RE =
+  /(?:^|[\s:,\-–])\d+(?=$|[\s:,\-–])/
+
+const STEP_TITLE_FORMULA_RE = /:\s*\d+\s*bước\b/iu
 
 export interface BlogSeoAuditIssue {
   code:
@@ -19,6 +37,8 @@ export interface BlogSeoAuditIssue {
     | 'MISSING_KEYWORD_IN_SUBHEADING'
     | 'SEO_TITLE_LENGTH'
     | 'SEO_TITLE_MISSING_KEYWORD'
+    | 'TITLE_MISSING_NUMBER'
+    | 'TITLE_FORMULA_REPEATED'
     | 'META_DESC_LENGTH'
     | 'META_DESC_MISSING_KEYWORD'
     | 'INTERNAL_LINKS_LOW'
@@ -26,6 +46,8 @@ export interface BlogSeoAuditIssue {
     | 'META_LEAKAGE'
     | 'PASSIVE_SELLER_TONE'
     | 'KEYWORD_COUNT_LOW'
+    | 'HARDCODED_PRICE'
+    | 'UNSOLICITED_USED_SECTION'
   message: string
 }
 
@@ -81,9 +103,12 @@ export function auditGeneratedBlogSeo(
     articleLength: string
     availableInternalLinks: number
     availableExternalLinks: number
+    intent?: ArticleIntent
+    recentTitles?: string[]
   },
 ): BlogSeoAuditResult {
   const issues: BlogSeoAuditIssue[] = []
+  const intentMeta = options.intent ? getArticleIntentMeta(options.intent) : null
   const wordCount = countPlainTextWords(renderedHtml)
   const minWords = resolveMinWordCount(options.articleLength)
   const primaryFk = (article.focusKeyword || '').normalize('NFC').trim()
@@ -130,6 +155,46 @@ export function auditGeneratedBlogSeo(
       code: 'SEO_TITLE_MISSING_KEYWORD',
       message: `seoTitle phải chứa nguyên văn từ khóa chính "${primaryFk}".`,
     })
+  }
+  const titleIntentCorpus = `${primaryFk} ${article.seoTitle}`.normalize('NFC')
+  const shouldRequireTitleNumber = intentMeta
+    ? intentMeta.requireNumberInTitle
+    : GUIDE_TITLE_INTENT_RE.test(titleIntentCorpus)
+  if (shouldRequireTitleNumber && !STANDALONE_NUMBER_RE.test(article.seoTitle)) {
+    issues.push({
+      code: 'TITLE_MISSING_NUMBER',
+      message: 'seoTitle dạng danh sách nên có con số cụ thể sát với nội dung thực tế (không lặp mẫu cũ nếu các bài gần đây đã dùng) để tăng CTR.',
+    })
+  }
+  if (
+    options.recentTitles &&
+    options.recentTitles.length > 0 &&
+    STEP_TITLE_FORMULA_RE.test(article.seoTitle) &&
+    options.recentTitles.some((t) => STEP_TITLE_FORMULA_RE.test(t))
+  ) {
+    issues.push({
+      code: 'TITLE_FORMULA_REPEATED',
+      message: 'seoTitle đang lặp công thức ": N bước ..." giống bài gần đây cùng website. Hãy đổi sang kiểu câu hỏi trực diện, lợi ích thực tế, dấu hiệu nhận biết hoặc bảng đối chiếu.',
+    })
+  }
+
+  if (intentMeta && !intentMeta.allowHardcodedPrice && HARDCODED_PRICE_RE.test(renderedHtml)) {
+    issues.push({
+      code: 'HARDCODED_PRICE',
+      message: 'Phát hiện con số giá tiền VNĐ ghi cứng trong bài viết evergreen. Hãy thay bằng phân khúc ngân sách (VD: "phân khúc cận cao cấp") để bài không lỗi thời khi đổi giá.',
+    })
+  }
+
+  if (intentMeta && intentMeta.intent !== 'USED_BUYING') {
+    const usedHeading = (article.sections || []).find((sec) =>
+      USED_SECTION_HEADING_RE.test(String(sec?.heading ?? '').normalize('NFC')),
+    )
+    if (usedHeading) {
+      issues.push({
+        code: 'UNSOLICITED_USED_SECTION',
+        message: `Mục "${usedHeading.heading}" bàn về mua/định giá máy cũ nhưng từ khóa không yêu cầu. Hãy xóa hoặc viết lại bám sát intent ${intentMeta.label}.`,
+      })
+    }
   }
 
   const metaDescLen = article.metaDescription.length
@@ -189,10 +254,15 @@ export function auditGeneratedBlogSeo(
   }
 
   const disclosureMatches = renderedHtml.match(/\bcông\s*bố\b/giu) || []
-  if (PASSIVE_SELLER_TONE_RE.test(renderedHtml) || disclosureMatches.length >= 3) {
+  const hedgingMatches = renderedHtml.match(HEDGING_PHRASE_RE) || []
+  if (
+    PASSIVE_SELLER_TONE_RE.test(renderedHtml) ||
+    disclosureMatches.length >= 3 ||
+    hedgingMatches.length >= 3
+  ) {
     issues.push({
       code: 'PASSIVE_SELLER_TONE',
-      message: 'Giọng văn còn bị động / rào đón (kiểu "khi mua hãy hỏi về bảo hành" hoặc lặp từ "công bố" quá 2 lần). Hãy viết tự tin, trực diện và tự nhiên như người có kinh nghiệm thực tế.',
+      message: 'Giọng văn còn bị động / rào đón (lặp kiểu "nếu còn đọc được", "theo hướng dẫn sử dụng", "khi mua hãy hỏi về bảo hành" hoặc từ "công bố" quá 2 lần). Hãy viết tự tin, trực diện và tự nhiên như người có kinh nghiệm thực tế.',
     })
   }
 
@@ -340,77 +410,112 @@ export function injectInlineImagesIntoHtml(
   if (!inlineImages.length || !html.trim()) return html
   let output = html
 
-  const usedPositions = new Set<number>()
-  for (const img of inlineImages) {
+  const findH2s = (src: string) => Array.from(src.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi))
+  const isEligibleH2 = (innerHtml: string): boolean => {
+    const plain = innerHtml.replace(/<[^>]+>/g, ' ').toLowerCase()
+    return (
+      !plain.includes('câu hỏi thường gặp') &&
+      !plain.includes('faq') &&
+      !plain.includes('xem thêm') &&
+      !plain.includes('tham khảo thêm')
+    )
+  }
+
+  // First pass: match images whose heading matches an H2 directly
+  const matchedEntries: Array<{ img: ArticleInlineImageItem; targetNorm: string; matched: boolean }> =
+    inlineImages.map((img) => ({
+      img,
+      targetNorm: normalizeMatchText(img.heading),
+      matched: false,
+    }))
+
+  const initialH2s = findH2s(output)
+  const usedHeadingIndices = new Set<number>()
+  const planByHeadingIdx = new Map<number, ArticleInlineImageItem>()
+
+  for (const entry of matchedEntries) {
+    if (!entry.targetNorm || initialH2s.length === 0) continue
+    for (let i = 0; i < initialH2s.length; i += 1) {
+      if (usedHeadingIndices.has(i)) continue
+      const headingNorm = normalizeMatchText(initialH2s[i][1].replace(/<[^>]+>/g, ' '))
+      if (!headingNorm) continue
+      if (
+        headingNorm === entry.targetNorm ||
+        headingNorm.includes(entry.targetNorm) ||
+        entry.targetNorm.includes(headingNorm)
+      ) {
+        usedHeadingIndices.add(i)
+        planByHeadingIdx.set(i, entry.img)
+        entry.matched = true
+        break
+      }
+    }
+  }
+
+  // Second pass: distribute unmatched images evenly across eligible non-FAQ H2s
+  const unmatched = matchedEntries.filter((e) => !e.matched)
+  if (unmatched.length > 0 && initialH2s.length > 0) {
+    const eligibleIndices: number[] = []
+    for (let i = 0; i < initialH2s.length; i += 1) {
+      if (isEligibleH2(initialH2s[i][1])) {
+        eligibleIndices.push(i)
+      }
+    }
+    const pool = eligibleIndices.filter((i) => !usedHeadingIndices.has(i))
+    if (pool.length > 0) {
+      for (let u = 0; u < unmatched.length; u += 1) {
+        const desiredPos = Math.floor((u * pool.length) / unmatched.length)
+        let chosenIdx = pool[desiredPos]
+        if (usedHeadingIndices.has(chosenIdx)) {
+          const fallback = pool.find((idx) => !usedHeadingIndices.has(idx))
+          if (fallback === undefined) break
+          chosenIdx = fallback
+        }
+        usedHeadingIndices.add(chosenIdx)
+        planByHeadingIdx.set(chosenIdx, unmatched[u].img)
+      }
+    }
+  }
+
+  // Apply insertions from bottom to top so earlier indices remain valid
+  const planned = Array.from(planByHeadingIdx.entries()).sort((a, b) => b[0] - a[0])
+  for (const [headingIdx, img] of planned) {
+    const m = initialH2s[headingIdx]
+    const insertAt = (m.index ?? 0) + m[0].length
     const figureHtml = [
       '<figure class="wp-block-image size-large">',
       `<img src="${escapeHtmlAttr(img.url)}" alt="${escapeHtmlAttr(img.alt)}" loading="lazy" />`,
       img.caption.trim() ? `<figcaption>${escapeHtmlText(img.caption.trim())}</figcaption>` : '',
       '</figure>',
-    ].filter(Boolean).join('')
-
-    const targetNorm = normalizeMatchText(img.heading)
-    const h2Matches = Array.from(output.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi))
-    let insertAt = -1
-
-    if (targetNorm && h2Matches.length > 0) {
-      for (const m of h2Matches) {
-        const headingPlain = m[1].replace(/<[^>]+>/g, ' ')
-        const headingNorm = normalizeMatchText(headingPlain)
-        if (!headingNorm) continue
-        if (
-          headingNorm === targetNorm ||
-          headingNorm.includes(targetNorm) ||
-          targetNorm.includes(headingNorm)
-        ) {
-          const endPos = (m.index ?? 0) + m[0].length
-          if (!usedPositions.has(endPos)) {
-            insertAt = endPos
-            break
-          }
-        }
-      }
-    }
-
-    if (insertAt === -1 && h2Matches.length > 0) {
-      for (const m of h2Matches) {
-        const headingPlain = m[1].replace(/<[^>]+>/g, ' ').toLowerCase()
-        if (headingPlain.includes('câu hỏi thường gặp') || headingPlain.includes('faq') || headingPlain.includes('xem thêm')) {
-          continue
-        }
-        const endPos = (m.index ?? 0) + m[0].length
-        if (!usedPositions.has(endPos)) {
-          insertAt = endPos
-          break
-        }
-      }
-    }
-
-    if (insertAt !== -1) {
-      const nextUsed = new Set<number>()
-      const insertion = `\n${figureHtml}\n`
-      for (const pos of usedPositions) {
-        nextUsed.add(pos > insertAt ? pos + insertion.length : pos)
-      }
-      nextUsed.add(insertAt)
-      usedPositions.clear()
-      for (const pos of nextUsed) usedPositions.add(pos)
-      output = `${output.slice(0, insertAt)}${insertion}${output.slice(insertAt)}`
-    }
+    ]
+      .filter(Boolean)
+      .join('')
+    output = `${output.slice(0, insertAt)}\n${figureHtml}\n${output.slice(insertAt)}`
   }
 
   return output
 }
 
-function validateSelectedMedia(
+function sanitizeMediaAltBoilerplate(raw: string): string {
+  return raw
+    .normalize('NFC')
+    .replace(/(?<![\p{L}\p{N}])(?:theo\s+)?công\s+bố(?![\p{L}\p{N}])\s*/giu, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .trim()
+}
+
+export function validateSelectedMedia(
   raw: AiSelectedMediaResponse | null | undefined,
   candidates: WordPressMediaCandidate[],
   fallbackAlt: string,
+  options: { focusKeyword?: string; maxInlineImages?: number } = {},
 ): {
   featuredMediaId: number | null
   featuredMediaUrl: string | null
   inlineImages: ArticleInlineImageItem[]
 } {
+  const maxInlineImages = Math.max(1, Math.min(5, options.maxInlineImages ?? 3))
   const byId = new Map<number, WordPressMediaCandidate>()
   for (const item of candidates) {
     byId.set(item.id, item)
@@ -427,18 +532,19 @@ function validateSelectedMedia(
   const rawInline = Array.isArray(raw?.inlineImages) ? raw.inlineImages : []
 
   for (const entry of rawInline) {
-    if (inlineImages.length >= 3) break
+    if (inlineImages.length >= maxInlineImages) break
     const mediaId = Number(entry?.mediaId)
     if (!Number.isSafeInteger(mediaId) || mediaId <= 0 || seenInlineIds.has(mediaId)) continue
     const candidate = byId.get(mediaId)
     if (!candidate) continue
     seenInlineIds.add(mediaId)
 
-    const alt =
+    const rawAlt =
       (typeof entry?.alt === 'string' && entry.alt.trim()) ||
       candidate.altText ||
       candidate.title ||
       fallbackAlt
+    const alt = sanitizeMediaAltBoilerplate(rawAlt) || fallbackAlt
     const rawCaption =
       typeof entry?.caption === 'string' ? entry.caption.normalize('NFC').trim() : ''
     const caption = rawCaption && rawCaption.toLowerCase() !== alt.normalize('NFC').trim().toLowerCase()
@@ -449,10 +555,22 @@ function validateSelectedMedia(
     inlineImages.push({
       mediaId: candidate.id,
       url: candidate.url,
-      alt: alt.normalize('NFC').slice(0, 180),
+      alt: alt.normalize('NFC').slice(0, 125),
       caption: caption.normalize('NFC').slice(0, 220),
       heading: heading.normalize('NFC').slice(0, 160),
     })
+  }
+
+  const fk = (options.focusKeyword ?? '').normalize('NFC').trim()
+  if (fk && inlineImages.length > 0) {
+    const fkLower = fk.toLowerCase()
+    const alreadyHasFk = inlineImages.some((img) => img.alt.normalize('NFC').toLowerCase().includes(fkLower))
+    if (!alreadyHasFk) {
+      inlineImages[0].alt = `${fk} - ${inlineImages[0].alt}`
+        .normalize('NFC')
+        .slice(0, 125)
+        .replace(/[\s,\-–]+$/g, '')
+    }
   }
 
   return {
@@ -468,6 +586,7 @@ export async function selectMediaForArticle(
     article: GeneratedArticle
     language: string
     candidates: WordPressMediaCandidate[]
+    wordCount?: number
   },
 ): Promise<{
   featuredMediaId: number | null
@@ -484,6 +603,7 @@ export async function selectMediaForArticle(
     }
   }
 
+  const maxInlineImages = (params.wordCount ?? 0) >= 1800 ? 4 : 3
   const h2Headings = (params.article.sections || [])
     .filter((sec) => sec.level !== 3)
     .map((sec) => String(sec.heading ?? '').trim())
@@ -500,9 +620,9 @@ export async function selectMediaForArticle(
 
   const systemPrompt = [
     'Bạn là biên tập viên hình ảnh SEO cho website WordPress.',
-    'Nhiệm vụ: từ danh sách ảnh WordPress Media được cung cấp, chọn 1 ảnh đại diện (featuredMediaId) và 0–3 ảnh minh họa trong bài (inlineImages) phù hợp nhất với chủ đề và từng mục H2.',
+    `Nhiệm vụ: từ danh sách ảnh WordPress Media được cung cấp, chọn 1 ảnh đại diện (featuredMediaId) và 2–${maxInlineImages} ảnh minh họa trong bài (inlineImages) rải đều qua các mục H2 khác nhau (không dồn hết vào 2 mục đầu, không chèn vào FAQ).`,
     'Chỉ được chọn id CÓ TRONG danh sách ứng viên. Nếu không có ảnh nào thực sự phù hợp, trả featuredMediaId: null và inlineImages: [].',
-    'Viết alt và caption tự nhiên theo ngôn ngữ bài viết, mô tả đúng nội dung ảnh/bối cảnh mục H2, không nhồi nhét từ khóa. QUAN TRỌNG: caption phải ngắn gọn và KHÁC câu chữ của alt (không copy nguyên văn alt làm caption).',
+    'Viết alt và caption tự nhiên theo ngôn ngữ bài viết, mô tả đúng nội dung ảnh/bối cảnh mục H2. BẮT BUỘC ít nhất 1 ảnh inline có alt chứa nguyên văn từ khóa chính (focusKeyword) một cách tự nhiên (không nhồi nhét ở mọi ảnh). QUAN TRỌNG: caption phải ngắn gọn và KHÁC câu chữ của alt (không copy nguyên văn alt làm caption).',
     'Trả về DUY NHẤT JSON hợp lệ với cấu trúc: { "featuredMediaId": number | null, "inlineImages": [{ "mediaId": number, "heading": string, "alt": string, "caption": string }] }.',
   ].join('\n')
 
@@ -534,6 +654,7 @@ export async function selectMediaForArticle(
     data,
     params.candidates,
     params.article.focusKeyword || params.article.h1,
+    { focusKeyword: params.article.focusKeyword, maxInlineImages },
   )
 
   return {

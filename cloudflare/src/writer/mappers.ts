@@ -20,12 +20,13 @@ import {
 
 export const DRAFT_SELECT_COLUMNS = `
   d.id, d.site_id, s.name AS site_name, d.keyword, d.brief, d.language,
-  d.writing_style, d.article_length, d.internal_links_json,
+  d.writing_style, d.article_length, d.category_ids_json, d.internal_links_json,
   d.skill_override_mode, d.requested_skill_ids_json, d.applied_skills_json,
   d.article_json, d.slug, d.rendered_html, d.status, d.error_message,
   d.token_usage_json, d.wp_post_id, d.wp_url, d.wp_status,
   d.featured_media_id, d.featured_media_url, d.media_json,
-  d.workflow_instance_id, d.created_by, d.created_at, d.updated_at, d.published_at
+  d.workflow_instance_id, d.created_by, d.created_at, d.updated_at, d.published_at,
+  d.scheduled_at, d.auto_publish_scheduled
 `
 
 export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
@@ -99,6 +100,33 @@ export function parseKeywordsInput(raw: unknown): string[] {
   return cleaned
 }
 
+export function parseCategoryIdsInput(raw: unknown): number[] {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) {
+    throw new HTTPException(400, { message: 'Danh sách chuyên mục (categoryIds) phải là một mảng.' })
+  }
+  const seen = new Set<number>()
+  const result: number[] = []
+  for (const entry of raw) {
+    let parsed: number
+    if (typeof entry === 'number') {
+      parsed = entry
+    } else if (typeof entry === 'string' && /^\d+$/.test(entry.trim())) {
+      parsed = Number(entry.trim())
+    } else {
+      throw new HTTPException(400, { message: 'ID chuyên mục WordPress không hợp lệ.' })
+    }
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      throw new HTTPException(400, { message: 'ID chuyên mục WordPress phải là số nguyên dương.' })
+    }
+    if (seen.has(parsed)) continue
+    seen.add(parsed)
+    result.push(parsed)
+    if (result.length >= 10) break
+  }
+  return result
+}
+
 export function parseInternalLinksInput(raw: unknown): InternalLinkItem[] {
   if (raw === undefined || raw === null) return []
   if (!Array.isArray(raw)) {
@@ -140,6 +168,34 @@ export function parseSkillOverrideInput(raw: unknown): SkillOverride {
   return parsed
 }
 
+export function parseScheduledAtInput(raw: unknown): string | null {
+  if (raw === undefined || raw === null || raw === '') return null
+  if (typeof raw !== 'string') {
+    throw new HTTPException(400, { message: 'Thời gian hẹn đăng (scheduledAt) không hợp lệ.' })
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const parsed = new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) {
+    throw new HTTPException(400, { message: 'Thời gian hẹn đăng (scheduledAt) không hợp lệ.' })
+  }
+  if (parsed.getTime() <= Date.now() + 30_000) {
+    throw new HTTPException(400, { message: 'Thời gian hẹn đăng bài phải ở trong tương lai.' })
+  }
+  return parsed.toISOString()
+}
+
+export function parseScheduleIntervalHoursInput(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') return 24
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 720) {
+    throw new HTTPException(400, {
+      message: 'Khoảng giãn cách hẹn đăng phải từ 0 đến 720 giờ.',
+    })
+  }
+  return parsed
+}
+
 export function parseOptionalTextField(raw: unknown, fieldName: string, fallback: string): string {
   if (raw === undefined || raw === null) return fallback
   if (typeof raw !== 'string') {
@@ -167,6 +223,9 @@ export function parseArticleJson(raw: string | null): GeneratedArticle | null {
       ? parsed.seoKeywords.filter((item): item is string => typeof item === 'string')
       : [],
     faq: Array.isArray(parsed.faq) ? (parsed.faq as GeneratedArticle['faq']) : [],
+    warnings: Array.isArray(parsed.warnings)
+      ? parsed.warnings.filter((item): item is string => typeof item === 'string')
+      : [],
   }
 }
 
@@ -204,6 +263,10 @@ export function parseMediaItems(raw: string | null | undefined): ArticleInlineIm
 
 export function mapDraftRowToListItem(row: DraftDbRow): SeoDraftListItem {
   const article = parseArticleJson(row.article_json)
+  const rawCategoryIds = safeJsonParse<unknown[]>(row.category_ids_json, [])
+  const categoryIds = Array.isArray(rawCategoryIds)
+    ? [...new Set(rawCategoryIds.map((v) => Number(v)).filter((id) => Number.isSafeInteger(id) && id > 0))]
+    : []
   const internalLinks = safeJsonParse<InternalLinkItem[]>(row.internal_links_json, [])
   const requestedSkillIds = safeJsonParse<number[]>(row.requested_skill_ids_json, [])
   const appliedSkills = safeJsonParse<AppliedSkillSnapshot[]>(row.applied_skills_json, [])
@@ -225,6 +288,7 @@ export function mapDraftRowToListItem(row: DraftDbRow): SeoDraftListItem {
     language: String(row.language ?? 'vi'),
     writingStyle: String(row.writing_style ?? 'professional'),
     articleLength: String(row.article_length ?? '1500-2500 words'),
+    categoryIds,
     internalLinks: Array.isArray(internalLinks) ? internalLinks : [],
     skillOverride,
     appliedSkills: Array.isArray(appliedSkills) ? appliedSkills : [],
@@ -251,6 +315,8 @@ export function mapDraftRowToListItem(row: DraftDbRow): SeoDraftListItem {
     createdAt: String(row.created_at ?? ''),
     updatedAt: String(row.updated_at ?? ''),
     publishedAt: row.published_at ?? null,
+    scheduledAt: typeof row.scheduled_at === 'string' && row.scheduled_at.trim() ? row.scheduled_at : null,
+    autoPublishScheduled: Number(row.auto_publish_scheduled || 0) === 1,
   }
 }
 

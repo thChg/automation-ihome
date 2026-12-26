@@ -40,6 +40,7 @@ export interface SeoDraftListItem {
   language: string
   writingStyle: string
   articleLength: string
+  categoryIds: number[]
   internalLinks: InternalLinkItem[]
   skillOverride: SkillOverride
   appliedSkills: AppliedSkillSnapshot[]
@@ -63,6 +64,8 @@ export interface SeoDraftListItem {
   createdAt: string
   updatedAt: string
   publishedAt: string | null
+  scheduledAt: string | null
+  autoPublishScheduled: boolean
 }
 
 export interface SeoDraftDetail extends SeoDraftListItem {
@@ -73,6 +76,7 @@ export interface SeoDraftDetail extends SeoDraftListItem {
 export interface CreateDraftItemInput {
   keyword: string
   brief?: string
+  scheduledAt?: string
 }
 
 export interface CreateDraftsInput {
@@ -83,8 +87,12 @@ export interface CreateDraftsInput {
   language?: unknown
   writingStyle?: unknown
   articleLength?: unknown
+  categoryIds?: unknown
   internalLinks?: unknown
   skillOverride?: unknown
+  scheduledAt?: unknown
+  scheduleIntervalHours?: unknown
+  autoPublishScheduled?: unknown
 }
 
 export interface CreateDraftsResult {
@@ -110,6 +118,7 @@ export interface UpdateDraftInput {
   renderedHtml?: unknown
   featuredMediaId?: unknown
   featuredMediaUrl?: unknown
+  categoryIds?: unknown
 }
 
 export interface SuggestTopicsInput {
@@ -139,6 +148,7 @@ export interface RegenerateDraftInput {
   articleLength?: unknown
   writingStyle?: unknown
   language?: unknown
+  categoryIds?: unknown
   internalLinks?: unknown
 }
 
@@ -156,6 +166,7 @@ export interface DraftDbRow {
   language: string
   writing_style: string
   article_length: string
+  category_ids_json?: string | null
   internal_links_json: string
   skill_override_mode: string
   requested_skill_ids_json: string
@@ -177,4 +188,6 @@ export interface DraftDbRow {
   created_at: string
   updated_at: string
   published_at: string | null
+  scheduled_at?: string | null
+  auto_publish_scheduled?: number | null
 }

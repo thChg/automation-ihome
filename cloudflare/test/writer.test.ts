@@ -496,7 +496,7 @@ describe('Direct Keyword Writer API & Workflow (/api/automation/writer)', () => 
       expect(detail1.status).toBe('READY')
       expect(detail1.renderedHtml).toContain('wp-block-rank-math-toc-block')
       expect(detail1.errorMessage).toBeNull()
-      expect(detail1.slug).toBe('top-5-robot-hut-bui-lau-nha-dang-mua')
+      expect(detail1.slug).toBe('robot-hut-bui-lau-nha-tot-nhat-ihome-store')
       expect(detail1.articleJson?.seoTitle).toBe('Robot Hút Bụi Lau Nhà Tốt Nhất | iHome Store')
       expect(detail1.renderedHtml).toContain('<h2 id="tieu-chi-luc-hut">Tiêu chí lực hút</h2>')
       expect(detail1.renderedHtml).toContain('https://ihomestore.vn/robot-hut-bui/')

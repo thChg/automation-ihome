@@ -146,6 +146,7 @@ export async function publishDraft(
       scheduledAt: scheduledAtIso,
       existingWpPostId: lockedDraft.wpPostId,
       featuredMediaId: lockedDraft.featuredMediaId,
+      categoryIds: lockedDraft.categoryIds,
       conflictMode: 'CONFLICT_409',
     })
 
@@ -188,7 +189,7 @@ export async function publishDraft(
         url: published.url,
         title: seoTitle,
         focusKeyword,
-        wpStatus: wpStatus === 'future' ? 'draft' : wpStatus,
+        wpStatus,
       })
     } catch (trackError) {
       console.warn(

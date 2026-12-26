@@ -1,4 +1,4 @@
-import { evaluateImpactStatus, fetchGscPageMetrics } from './gsc'
+import { aggregateGscPageMetricsByNormalizedUrl, evaluateImpactStatus, fetchGscPageMetrics } from './gsc'
 import { normalizeSeoUrl } from './guardrails'
 
 function formatUtcIsoDate(date: Date): string {
@@ -57,12 +57,14 @@ export async function evaluatePending28DayImpacts(
     const endDate = idealEnd < maxEnd ? idealEnd : maxEnd
     if (endDate <= startDate) continue
 
-    const gscRows = await fetchPagesFn(
-      accessToken,
-      siteUrl,
-      formatUtcIsoDate(startDate),
-      formatUtcIsoDate(endDate),
-      row.url,
+    const gscRows = aggregateGscPageMetricsByNormalizedUrl(
+      await fetchPagesFn(
+        accessToken,
+        siteUrl,
+        formatUtcIsoDate(startDate),
+        formatUtcIsoDate(endDate),
+        row.url,
+      ),
     )
     const matched = gscRows.find((r) => {
       try {

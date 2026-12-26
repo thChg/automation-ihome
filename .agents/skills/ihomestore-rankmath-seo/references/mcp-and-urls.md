@@ -9,6 +9,7 @@ Invoke all abilities through `call_mcp_tool` on server `ihomestore-wp` using `mc
 | `ihome/search-posts` | Search existing posts/products/pages by keyword & `post_type` | Use before writing to prevent duplicates and fetch real URLs for internal links |
 | `ihome/get-post-content` | Read full HTML content, status, slug, and metadata of a post | Always inspect before updating an existing post; check for Flatsome shortcodes |
 | `ihome/create-draft-post` | Create a new **draft** post with Rank Math SEO fields | Blocks exact duplicate titles (`409`); never auto-publishes |
+| `ihome/publish-post` | Publish (`publish`), schedule (`future` with `date`), or revert (`draft`) a `post`/`page` | Enforces publish caps, blocks protected WooCommerce/homepage pages from `draft`, auto-purges post cache |
 | `ihome/update-post-content` | Update `post_content` / `post_title` / `post_excerpt` | Blocked on protected pages; NEVER use on Flatsome UX Builder (`[section`, `[ux_`, `[row`) |
 | `ihome/update-post-seo` | Update `rank_math_focus_keyword`, `rank_math_title`, `rank_math_description`, `rank_math_robots` | Safe on posts, products, and pages (including static homepage) |
 | `ihome/trash-post` | Move a duplicate or obsolete post to Trash | Follow immediately with `ihome/create-redirection` if the URL was published/indexed |

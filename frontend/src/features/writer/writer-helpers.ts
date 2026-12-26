@@ -515,3 +515,21 @@ export function parseKeywordLines(raw: string, maxCount = DEFAULT_MAX_KEYWORDS):
 
   return result
 }
+
+export function getCategoryPublishWarning(
+  categoryIds: number[],
+  categories: Array<{ id: number; name: string }>,
+): string | null {
+  const validIds = Array.isArray(categoryIds)
+    ? categoryIds.filter((id) => Number.isSafeInteger(id) && id > 0)
+    : []
+  if (validIds.length === 0) {
+    return 'Bài viết chưa được gán chuyên mục WordPress. Hãy chọn chuyên mục trước khi đăng để tránh rơi vào danh mục mặc định.'
+  }
+  if (validIds.length === 1 && validIds[0] === 1) {
+    const defaultCat = categories.find((c) => c.id === 1)
+    const label = defaultCat?.name ? ` "${defaultCat.name}"` : ''
+    return `Bài viết đang chọn chuyên mục mặc định (#1${label}). Hãy kiểm tra lại xem đã đúng chủ đề chưa.`
+  }
+  return null
+}

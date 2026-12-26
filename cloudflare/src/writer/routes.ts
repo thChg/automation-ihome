@@ -96,8 +96,12 @@ writerRoutes.post('/drafts', async (context) => {
     language: body.language,
     writingStyle: body.writingStyle,
     articleLength: body.articleLength,
+    categoryIds: body.categoryIds,
     internalLinks: body.internalLinks,
     skillOverride: body.skillOverride,
+    scheduledAt: body.scheduledAt,
+    scheduleIntervalHours: body.scheduleIntervalHours,
+    autoPublishScheduled: body.autoPublishScheduled,
   })
   return context.json(created, 201)
 })
@@ -116,6 +120,7 @@ writerRoutes.patch('/drafts/:id', async (context) => {
     renderedHtml: body.renderedHtml,
     featuredMediaId: body.featuredMediaId,
     featuredMediaUrl: body.featuredMediaUrl,
+    categoryIds: body.categoryIds,
   })
   return context.json(updated)
 })
@@ -130,6 +135,7 @@ writerRoutes.post('/drafts/:id/regenerate', async (context) => {
     articleLength: body.articleLength,
     writingStyle: body.writingStyle,
     language: body.language,
+    categoryIds: body.categoryIds,
     internalLinks: body.internalLinks,
   })
   return context.json(updated)

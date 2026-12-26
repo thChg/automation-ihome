@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  aggregateGscPageMetricsByNormalizedUrl,
   classifyAndRankCandidates,
   computeGscPeriods,
   evaluateImpactStatus,
@@ -78,6 +79,42 @@ describe('classifyAndRankCandidates', () => {
     ]
     const results = classifyAndRankCandidates(current, [], DEFAULT_SEO_JOB_CONFIG, new Set(), ['/promo/'])
     expect(results.map((r) => r.url)).toEqual(['https://bepxanh.vn/bep-tu-bosch/'])
+  })
+
+  it('aggregates duplicate normalized URLs (fragment, query, trailing slash) instead of overwriting', () => {
+    const aggregated = aggregateGscPageMetricsByNormalizedUrl([
+      { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/', clicks: 8, impressions: 495, ctr: 8 / 495, position: 6.0 },
+      { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/#buoc-1', clicks: 0, impressions: 2, ctr: 0, position: 4.5 },
+      { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay?utm_source=zalo', clicks: 2, impressions: 3, ctr: 2 / 3, position: 2.0 },
+      { url: 'not-a-valid-url', clicks: 5, impressions: 50, ctr: 0.1, position: 3.0 },
+    ])
+
+    expect(aggregated).toHaveLength(1)
+    expect(aggregated[0].url).toBe('https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/')
+    expect(aggregated[0].clicks).toBe(10)
+    expect(aggregated[0].impressions).toBe(500)
+    expect(aggregated[0].ctr).toBeCloseTo(10 / 500, 6)
+    expect(aggregated[0].position).toBeCloseTo((6 * 495 + 4.5 * 2 + 2 * 3) / 500, 6)
+
+    const candidates = classifyAndRankCandidates(
+      [
+        { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/', clicks: 8, impressions: 495, ctr: 8 / 495, position: 6.0 },
+        { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/#buoc-1', clicks: 0, impressions: 2, ctr: 0, position: 4.5 },
+      ],
+      [
+        { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/', clicks: 25, impressions: 400, ctr: 25 / 400, position: 5.5 },
+        { url: 'https://ihomestore.vn/cach-khac-phuc-loi-robot-hut-bui-khong-chay/#faq', clicks: 5, impressions: 20, ctr: 0.25, position: 4.0 },
+      ],
+      DEFAULT_SEO_JOB_CONFIG,
+      new Set(),
+    )
+
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0].clicks).toBe(8)
+    expect(candidates[0].impressions).toBe(497)
+    expect(candidates[0].prevClicks).toBe(30)
+    expect(candidates[0].prevImpressions).toBe(420)
+    expect(candidates[0].issueType).toBe('DECAY')
   })
 })
 

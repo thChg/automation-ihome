@@ -18,6 +18,7 @@ import type {
   SeoDraftDetail,
   SeoSite,
   UpdateDraftPayload,
+  WpCategoryItem,
   WriterPublicationMode,
 } from '../../api'
 import {
@@ -35,6 +36,10 @@ import {
   SelectTrigger,
   SelectValue,
   Skeleton,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from '../../components/ui'
 import {
   countRoughWords,
@@ -46,13 +51,18 @@ import { DraftMetaStrip } from './preview/DraftMetaStrip'
 import { WriterContentEditorSection } from './preview/WriterContentEditorSection'
 import { WriterSeoMetaSection } from './preview/WriterSeoMetaSection'
 import { DRAFT_STATUS_META, isDraftInProgress } from './writer-constants'
-import { evaluateRankMathPreflight, sanitizePreviewHtml } from './writer-helpers'
+import {
+  evaluateRankMathPreflight,
+  getCategoryPublishWarning,
+  sanitizePreviewHtml,
+} from './writer-helpers'
 import { WriterMediaPickerDialog } from './WriterMediaPickerDialog'
 
 interface WriterPreviewPaneProps {
   draft: SeoDraftDetail | null
   draftRevision: number
   site: SeoSite | null
+  wpCategories: WpCategoryItem[]
   loading: boolean
   saving: boolean
   publishing: boolean
@@ -75,6 +85,7 @@ interface WriterPreviewPaneProps {
 interface WriterPreviewEditorProps {
   draft: SeoDraftDetail
   site: SeoSite | null
+  wpCategories: WpCategoryItem[]
   saving: boolean
   publishing: boolean
   deleting: boolean
@@ -92,9 +103,18 @@ function defaultScheduledLocalValue(): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+function toLocalDatetimeInputValue(isoString: string | null | undefined): string {
+  if (!isoString) return defaultScheduledLocalValue()
+  const date = new Date(isoString)
+  if (Number.isNaN(date.getTime())) return defaultScheduledLocalValue()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 function WriterPreviewEditor({
   draft,
   site,
+  wpCategories,
   saving,
   publishing,
   deleting,
@@ -115,22 +135,34 @@ function WriterPreviewEditor({
   const [renderedHtml, setRenderedHtml] = useState(draft.renderedHtml)
   const [featuredMediaId, setFeaturedMediaId] = useState<number | null>(draft.featuredMediaId)
   const [featuredMediaUrl, setFeaturedMediaUrl] = useState<string | null>(draft.featuredMediaUrl)
+  const [categoryIds, setCategoryIds] = useState<number[]>(draft.categoryIds ?? [])
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false)
   const [contentTab, setContentTab] = useState<'preview' | 'html'>('preview')
   const [publicationMode, setPublicationMode] = useState<WriterPublicationMode>(() =>
     draft.wpStatus === 'publish'
       ? 'PUBLISH'
-      : draft.wpStatus === 'future'
+      : draft.wpStatus === 'future' || Boolean(draft.scheduledAt)
         ? 'FUTURE'
         : 'DRAFT',
   )
-  const [scheduledLocal, setScheduledLocal] = useState<string>(() => defaultScheduledLocalValue())
+  const [scheduledLocal, setScheduledLocal] = useState<string>(() =>
+    toLocalDatetimeInputValue(draft.scheduledAt),
+  )
   const [scheduleError, setScheduleError] = useState('')
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false)
 
   const initialSecondaryText = useMemo(
     () => serializeCommaKeywords(draft.seoKeywords),
     [draft.seoKeywords],
+  )
+
+  const initialCategoryKey = useMemo(
+    () => [...(draft.categoryIds ?? [])].sort((a, b) => a - b).join(','),
+    [draft.categoryIds],
+  )
+  const currentCategoryKey = useMemo(
+    () => [...categoryIds].sort((a, b) => a - b).join(','),
+    [categoryIds],
   )
 
   const isDirty = useMemo(() => {
@@ -143,9 +175,11 @@ function WriterPreviewEditor({
       metaDescription !== draft.metaDescription ||
       renderedHtml !== draft.renderedHtml ||
       featuredMediaId !== draft.featuredMediaId ||
-      featuredMediaUrl !== draft.featuredMediaUrl
+      featuredMediaUrl !== draft.featuredMediaUrl ||
+      currentCategoryKey !== initialCategoryKey
     )
   }, [
+    currentCategoryKey,
     draft.featuredMediaId,
     draft.featuredMediaUrl,
     draft.focusKeyword,
@@ -159,6 +193,7 @@ function WriterPreviewEditor({
     featuredMediaUrl,
     focusKeyword,
     h1,
+    initialCategoryKey,
     initialSecondaryText,
     metaDescription,
     renderedHtml,
@@ -207,8 +242,23 @@ function WriterPreviewEditor({
       renderedHtml,
       featuredMediaId,
       featuredMediaUrl,
+      categoryIds,
     }
   }
+
+  function toggleCategory(categoryId: number) {
+    setCategoryIds((prev) =>
+      prev.includes(categoryId)
+        ? prev.filter((id) => id !== categoryId)
+        : [...prev, categoryId],
+    )
+  }
+
+  const categoryWarning = useMemo(
+    () => getCategoryPublishWarning(categoryIds, wpCategories),
+    [categoryIds, wpCategories],
+  )
+  const auditWarnings = draft.articleJson?.warnings ?? []
 
   async function handleSaveClick() {
     await onSave(draft.id, buildUpdatePayload())
@@ -249,8 +299,8 @@ function WriterPreviewEditor({
 
   return (
     <Card className="overflow-hidden">
-      {/* Header */}
-      <CardHeader className="space-y-3 border-b border-border bg-muted/20 pb-4">
+      {/* Header + Top Action Bar */}
+      <CardHeader className="space-y-3 border-b border-border bg-muted/20 pb-3.5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -269,6 +319,104 @@ function WriterPreviewEditor({
               {draft.keyword}
             </h2>
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={isBusy}
+              onClick={onRequestDelete}
+              className="h-8 px-2.5 text-destructive hover:bg-destructive/10 hover:text-destructive"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Xóa
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isBusy || !canRegenerate}
+              title={
+                !canRegenerate
+                  ? 'Bản nháp đã đẩy lên WordPress. Hãy tạo bản nháp mới nếu muốn viết bài khác.'
+                  : 'Chỉnh ghi chú hoặc Bộ Skill rồi viết lại bài'
+              }
+              onClick={onOpenRegenerate}
+              className="h-8 px-2.5"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Viết lại
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={saving}
+              disabled={!isDirty || isBusy}
+              onClick={() => void handleSaveClick()}
+              className="h-8 px-2.5"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Lưu
+            </Button>
+          </div>
+        </div>
+
+        {/* Always-visible Publish & Schedule toolbar */}
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/80 bg-card/80 p-2">
+          <Select
+            value={publicationMode}
+            onValueChange={(next) => {
+              setPublicationMode(next as WriterPublicationMode)
+              setScheduleError('')
+            }}
+            disabled={isBusy || !wpConnected}
+          >
+            <SelectTrigger className="h-8 w-[195px] text-xs" aria-label="Chế độ đẩy WordPress">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="DRAFT">Bản nháp — Khuyên dùng</SelectItem>
+              <SelectItem value="FUTURE">Hẹn giờ đăng (Scheduled)</SelectItem>
+              <SelectItem value="PUBLISH">Xuất bản ngay (Công khai)</SelectItem>
+            </SelectContent>
+          </Select>
+
+          {publicationMode === 'FUTURE' && (
+            <div className="flex flex-col gap-0.5">
+              <Input
+                type="datetime-local"
+                value={scheduledLocal}
+                disabled={isBusy || !wpConnected}
+                onChange={(event) => {
+                  setScheduledLocal(event.target.value)
+                  if (scheduleError) setScheduleError('')
+                }}
+                aria-label="Ngày giờ hẹn đăng bài"
+                className="h-8 w-[190px] text-xs"
+              />
+              {scheduleError && (
+                <span className="text-[11px] text-destructive">{scheduleError}</span>
+              )}
+            </div>
+          )}
+
+          <Button
+            type="button"
+            size="sm"
+            loading={publishing}
+            disabled={isBusy || !wpConnected}
+            onClick={handlePublishClick}
+            className="h-8"
+          >
+            <Send className="h-3.5 w-3.5" />
+            {draft.wpPostId != null
+              ? 'Cập nhật WordPress'
+              : publicationMode === 'FUTURE'
+                ? 'Hẹn giờ đăng'
+                : 'Đẩy lên WordPress'}
+          </Button>
         </div>
 
         <DraftMetaStrip draft={draft} site={site} />
@@ -300,96 +448,8 @@ function WriterPreviewEditor({
         )}
       </CardHeader>
 
-      <CardContent className="space-y-5 pt-5">
-        {/* Live Rank Math Pre-Flight Bar */}
-        <section
-          aria-label="Kiểm tra chuẩn Rank Math"
-          className={cn(
-            'rounded-lg border p-3.5 space-y-2.5',
-            allChecksPassed
-              ? 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-900/60 dark:bg-emerald-950/25'
-              : 'border-amber-200 bg-amber-50/50 dark:border-amber-900/60 dark:bg-amber-950/25',
-          )}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              {allChecksPassed ? (
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              ) : (
-                <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              )}
-              <span className="text-xs font-semibold text-foreground">
-                Kiểm tra chuẩn Rank Math trực tiếp
-              </span>
-            </div>
-            <Badge variant={allChecksPassed ? 'success' : 'warning'}>
-              {passedCount}/{preflightChecks.length} tiêu chí đạt chuẩn
-            </Badge>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {preflightChecks.map((item) => (
-              <div
-                key={item.key}
-                className="flex items-start gap-2 rounded-md border border-border/70 bg-card/85 px-2.5 py-2 text-xs"
-              >
-                {item.ok ? (
-                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                )}
-                <div className="min-w-0">
-                  <p className="font-medium text-foreground leading-tight">{item.label}</p>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
-                    {item.detail}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Editable SEO Metadata Fields */}
-        <WriterSeoMetaSection
-          draft={draft}
-          seoTitle={seoTitle}
-          seoTitleLen={seoTitleLen}
-          h1={h1}
-          focusKeyword={focusKeyword}
-          slug={slug}
-          secondaryKeywordsText={secondaryKeywordsText}
-          metaDescription={metaDescription}
-          metaDescLen={metaDescLen}
-          featuredMediaId={featuredMediaId}
-          featuredMediaUrl={featuredMediaUrl}
-          wpConnected={wpConnected}
-          isBusy={isBusy}
-          onSeoTitleChange={setSeoTitle}
-          onH1Change={setH1}
-          onFocusKeywordChange={setFocusKeyword}
-          onSlugChange={setSlug}
-          onSecondaryKeywordsChange={setSecondaryKeywordsText}
-          onMetaDescriptionChange={setMetaDescription}
-          onOpenMediaPicker={() => setMediaPickerOpen(true)}
-          onClearFeaturedMedia={() => {
-            setFeaturedMediaId(null)
-            setFeaturedMediaUrl(null)
-          }}
-        />
-
-        {/* Content Tabs: Preview (sanitized HTML) & Edit HTML */}
-        <WriterContentEditorSection
-          contentTab={contentTab}
-          h1={h1}
-          renderedHtml={renderedHtml}
-          sanitizedPreviewHtml={sanitizedPreviewHtml}
-          wordCount={wordCount}
-          isBusy={isBusy}
-          onContentTabChange={setContentTab}
-          onRenderedHtmlChange={setRenderedHtml}
-        />
-
-        {/* WordPress disconnected warning */}
+      <CardContent className="space-y-4 pt-4">
+        {/* Critical banners always visible above tabs */}
         {!wpConnected && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-300">
             <span className="inline-flex items-center gap-1.5">
@@ -402,7 +462,6 @@ function WriterPreviewEditor({
           </div>
         )}
 
-        {/* Warning when switching an already-published WordPress post back to DRAFT */}
         {isRevertingLiveToDraft && (
           <div
             role="alert"
@@ -419,105 +478,175 @@ function WriterPreviewEditor({
           </div>
         )}
 
-        {/* Footer Action Bar */}
-        <div className="flex flex-col gap-3 border-t border-border pt-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={isBusy}
-              onClick={onRequestDelete}
-              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Xóa
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isBusy || !canRegenerate}
-              title={
-                !canRegenerate
-                  ? 'Bản nháp đã đẩy lên WordPress. Hãy tạo bản nháp mới nếu muốn viết bài khác.'
-                  : 'Chỉnh ghi chú hoặc Bộ Skill rồi viết lại bài'
-              }
-              onClick={onOpenRegenerate}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Viết lại
-            </Button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              loading={saving}
-              disabled={!isDirty || isBusy}
-              onClick={() => void handleSaveClick()}
-            >
-              <Save className="h-3.5 w-3.5" />
-              Lưu thay đổi
-            </Button>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Select
-                value={publicationMode}
-                onValueChange={(next) => {
-                  setPublicationMode(next as WriterPublicationMode)
-                  setScheduleError('')
-                }}
-                disabled={isBusy || !wpConnected}
+        {/* Two clean tabs to keep the right pane compact & scannable */}
+        <Tabs defaultValue="content" className="space-y-4">
+          <TabsList className="grid w-full grid-cols-2 sm:w-auto sm:inline-flex">
+            <TabsTrigger value="content" className="gap-1.5 text-xs">
+              Nội dung bài viết
+              <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-mono">
+                {wordCount} từ
+              </Badge>
+            </TabsTrigger>
+            <TabsTrigger value="seo" className="gap-1.5 text-xs">
+              SEO &amp; Chuyên mục
+              <Badge
+                variant={allChecksPassed && !categoryWarning && auditWarnings.length === 0 ? 'success' : 'warning'}
+                className="px-1.5 py-0 text-[10px]"
               >
-                <SelectTrigger className="h-9 w-[205px] text-xs" aria-label="Chế độ đẩy WordPress">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="DRAFT">Bản nháp — Khuyên dùng</SelectItem>
-                  <SelectItem value="FUTURE">Hẹn giờ đăng (Scheduled)</SelectItem>
-                  <SelectItem value="PUBLISH">Xuất bản ngay (Công khai)</SelectItem>
-                </SelectContent>
-              </Select>
+                {passedCount}/{preflightChecks.length}
+                {categoryWarning || auditWarnings.length > 0 ? ' · !' : ''}
+              </Badge>
+            </TabsTrigger>
+          </TabsList>
 
-              {publicationMode === 'FUTURE' && (
-                <div className="flex flex-col gap-0.5">
-                  <Input
-                    type="datetime-local"
-                    value={scheduledLocal}
-                    disabled={isBusy || !wpConnected}
-                    onChange={(event) => {
-                      setScheduledLocal(event.target.value)
-                      if (scheduleError) setScheduleError('')
-                    }}
-                    aria-label="Ngày giờ hẹn đăng bài"
-                    className="h-9 w-[195px] text-xs"
-                  />
-                  {scheduleError && (
-                    <span className="text-[11px] text-destructive">{scheduleError}</span>
-                  )}
-                </div>
+          <TabsContent value="content" className="mt-0 space-y-4">
+            <WriterContentEditorSection
+              contentTab={contentTab}
+              h1={h1}
+              renderedHtml={renderedHtml}
+              sanitizedPreviewHtml={sanitizedPreviewHtml}
+              wordCount={wordCount}
+              isBusy={isBusy}
+              onContentTabChange={setContentTab}
+              onRenderedHtmlChange={setRenderedHtml}
+            />
+          </TabsContent>
+
+          <TabsContent value="seo" className="mt-0 space-y-4">
+            {/* Live Rank Math Pre-Flight Bar */}
+            <section
+              aria-label="Kiểm tra chuẩn Rank Math"
+              className={cn(
+                'rounded-lg border p-3.5 space-y-2.5',
+                allChecksPassed
+                  ? 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-900/60 dark:bg-emerald-950/25'
+                  : 'border-amber-200 bg-amber-50/50 dark:border-amber-900/60 dark:bg-amber-950/25',
               )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {allChecksPassed ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                  )}
+                  <span className="text-xs font-semibold text-foreground">
+                    Kiểm tra chuẩn Rank Math trực tiếp
+                  </span>
+                </div>
+                <Badge variant={allChecksPassed ? 'success' : 'warning'}>
+                  {passedCount}/{preflightChecks.length} tiêu chí đạt chuẩn
+                </Badge>
+              </div>
 
-              <Button
-                type="button"
-                size="sm"
-                loading={publishing}
-                disabled={isBusy || !wpConnected}
-                onClick={handlePublishClick}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {preflightChecks.map((item) => (
+                  <div
+                    key={item.key}
+                    className="flex items-start gap-2 rounded-md border border-border/70 bg-card/85 px-2.5 py-2 text-xs"
+                  >
+                    {item.ok ? (
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="font-medium text-foreground leading-tight">{item.label}</p>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
+                        {item.detail}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* WordPress Category Selector */}
+            {wpCategories.length > 0 && (
+              <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-3">
+                <p className="text-xs font-medium text-foreground">
+                  Chuyên mục WordPress ({categoryIds.length} đã chọn)
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {wpCategories.map((cat) => {
+                    const selected = categoryIds.includes(cat.id)
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => toggleCategory(cat.id)}
+                        className={cn(
+                          'rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                          selected
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border bg-background text-muted-foreground hover:border-primary/50 hover:text-foreground',
+                        )}
+                      >
+                        {cat.name}
+                        {cat.id === 1 ? ' (mặc định)' : ''}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Missing / Default Category Warning */}
+            {categoryWarning && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50/85 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/45 dark:text-amber-200"
               >
-                <Send className="h-3.5 w-3.5" />
-                {draft.wpPostId != null
-                  ? 'Cập nhật WordPress'
-                  : publicationMode === 'FUTURE'
-                    ? 'Hẹn giờ đăng'
-                    : 'Đẩy lên WordPress'}
-              </Button>
-            </div>
-          </div>
-        </div>
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>{categoryWarning}</span>
+              </div>
+            )}
+
+            {/* SEO Audit Warnings from Workflow */}
+            {auditWarnings.length > 0 && (
+              <div className="space-y-1 rounded-lg border border-amber-300/80 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>Cảnh báo kiểm tra SEO tự động ({auditWarnings.length})</span>
+                </div>
+                <ul className="list-disc space-y-0.5 pl-5 text-[11px]">
+                  {auditWarnings.map((warning, idx) => (
+                    <li key={idx}>{warning}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Editable SEO Metadata Fields */}
+            <WriterSeoMetaSection
+              draft={draft}
+              seoTitle={seoTitle}
+              seoTitleLen={seoTitleLen}
+              h1={h1}
+              focusKeyword={focusKeyword}
+              slug={slug}
+              secondaryKeywordsText={secondaryKeywordsText}
+              metaDescription={metaDescription}
+              metaDescLen={metaDescLen}
+              featuredMediaId={featuredMediaId}
+              featuredMediaUrl={featuredMediaUrl}
+              wpConnected={wpConnected}
+              isBusy={isBusy}
+              onSeoTitleChange={setSeoTitle}
+              onH1Change={setH1}
+              onFocusKeywordChange={setFocusKeyword}
+              onSlugChange={setSlug}
+              onSecondaryKeywordsChange={setSecondaryKeywordsText}
+              onMetaDescriptionChange={setMetaDescription}
+              onOpenMediaPicker={() => setMediaPickerOpen(true)}
+              onClearFeaturedMedia={() => {
+                setFeaturedMediaId(null)
+                setFeaturedMediaUrl(null)
+              }}
+            />
+          </TabsContent>
+        </Tabs>
       </CardContent>
 
       <WriterMediaPickerDialog
@@ -562,6 +691,7 @@ export function WriterPreviewPane({
   draft,
   draftRevision,
   site,
+  wpCategories,
   loading,
   saving,
   publishing,
@@ -700,6 +830,7 @@ export function WriterPreviewPane({
           key={`${draft.id}:${draftRevision}`}
           draft={draft}
           site={site}
+          wpCategories={wpCategories}
           saving={saving}
           publishing={publishing}
           deleting={deleting}

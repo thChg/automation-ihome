@@ -249,6 +249,73 @@ export function classifyUrlIssue(
   return null
 }
 
+export function aggregateGscPageMetricsByNormalizedUrl(rows: GscPageMetric[]): GscPageMetric[] {
+  const buckets = new Map<
+    string,
+    {
+      clicks: number
+      impressions: number
+      weightedPos: number
+      totalWeight: number
+      fallbackPosSum: number
+      fallbackPosCount: number
+    }
+  >()
+
+  for (const row of rows) {
+    let norm: string
+    try {
+      norm = normalizeSeoUrl(row.url)
+    } catch {
+      continue
+    }
+    const clicks = Math.round(Number(row.clicks || 0))
+    const impressions = Math.round(Number(row.impressions || 0))
+    const position = Number(row.position || 0)
+    const weight = Math.max(0, impressions)
+
+    const existing = buckets.get(norm)
+    if (existing) {
+      existing.clicks += clicks
+      existing.impressions += impressions
+      if (position > 0 && weight > 0) {
+        existing.weightedPos += position * weight
+        existing.totalWeight += weight
+      } else if (position > 0) {
+        existing.fallbackPosSum += position
+        existing.fallbackPosCount += 1
+      }
+    } else {
+      buckets.set(norm, {
+        clicks,
+        impressions,
+        weightedPos: position > 0 && weight > 0 ? position * weight : 0,
+        totalWeight: position > 0 && weight > 0 ? weight : 0,
+        fallbackPosSum: position > 0 && weight === 0 ? position : 0,
+        fallbackPosCount: position > 0 && weight === 0 ? 1 : 0,
+      })
+    }
+  }
+
+  const aggregated: GscPageMetric[] = []
+  for (const [url, bucket] of buckets.entries()) {
+    const ctr = bucket.impressions > 0 ? bucket.clicks / bucket.impressions : 0
+    const position = bucket.totalWeight > 0
+      ? bucket.weightedPos / bucket.totalWeight
+      : bucket.fallbackPosCount > 0
+        ? bucket.fallbackPosSum / bucket.fallbackPosCount
+        : 0
+    aggregated.push({
+      url,
+      clicks: bucket.clicks,
+      impressions: bucket.impressions,
+      ctr,
+      position,
+    })
+  }
+  return aggregated
+}
+
 export function classifyAndRankCandidates(
   current: GscPageMetric[],
   previous: GscPageMetric[],
@@ -266,30 +333,15 @@ export function classifyAndRankCandidates(
   }
 
   const prevByNorm = new Map<string, GscPageMetric>()
-  for (const row of previous) {
-    try {
-      const norm = normalizeSeoUrl(row.url)
-      const existing = prevByNorm.get(norm)
-      if (!existing || row.impressions > existing.impressions) {
-        prevByNorm.set(norm, row)
-      }
-    } catch {
-      // ignore invalid URLs
-    }
+  for (const row of aggregateGscPageMetricsByNormalizedUrl(previous)) {
+    prevByNorm.set(row.url, row)
   }
 
-  const seen = new Set<string>()
   const candidates: GscCandidateUrl[] = []
 
-  for (const row of current) {
-    let norm: string
-    try {
-      norm = normalizeSeoUrl(row.url)
-    } catch {
-      continue
-    }
-    if (seen.has(norm) || normalizedBlocked.has(norm) || isUnsupportedSeoUrl(norm, extraExcludedPrefixes)) continue
-    seen.add(norm)
+  for (const row of aggregateGscPageMetricsByNormalizedUrl(current)) {
+    const norm = row.url
+    if (normalizedBlocked.has(norm) || isUnsupportedSeoUrl(norm, extraExcludedPrefixes)) continue
 
     const prev = prevByNorm.get(norm) || { clicks: 0, impressions: 0, ctr: 0, position: 0 }
     const classified = classifyUrlIssue(row, prev, config)

@@ -1,4 +1,5 @@
 import {
+  CalendarClock,
   CheckCircle2,
   Clock,
   FileText,
@@ -155,7 +156,7 @@ export function WriterDraftList({
             />
           </div>
         ) : (
-          <div className="max-h-[540px] divide-y divide-border overflow-y-auto border-t border-border">
+          <div className="max-h-[calc(100vh-270px)] min-h-[320px] divide-y divide-border overflow-y-auto border-t border-border">
             {drafts.map((draft) => {
               const isSelected = draft.id === selectedDraftId
               const statusMeta = DRAFT_STATUS_META[draft.status]
@@ -196,6 +197,16 @@ export function WriterDraftList({
                       {formatDateVi(draft.createdAt, true)}
                     </span>
                   </div>
+
+                  {draft.scheduledAt && (
+                    <div className="flex items-center gap-1 text-[10px] font-medium text-sky-700 dark:text-sky-400">
+                      <CalendarClock className="h-3 w-3 shrink-0" />
+                      <span>
+                        Lịch đăng: {formatDateVi(draft.scheduledAt, true)}
+                        {draft.autoPublishScheduled && draft.status !== 'PUBLISHED' ? ' · Tự động' : ''}
+                      </span>
+                    </div>
+                  )}
                 </button>
               )
             })}

@@ -528,7 +528,7 @@ describe('SeoArticleWorkflow', () => {
     expect(wpCreatedBody).not.toBeNull()
     expect(wpPostRequestAuth).toBe(`Basic ${btoa('bx-bot:bx-wp-password')}`)
     expect(String(wpCreatedBody!.slug)).toMatch(/^bepxanh-/)
-    expect(String(wpCreatedBody!.content)).toContain('<h2>Xem thêm tại Bếp Xanh</h2>')
+    expect(String(wpCreatedBody!.content)).toContain('<p><strong>Tham khảo thêm tại Bếp Xanh:</strong></p>')
     expect(String(wpCreatedBody!.content)).not.toContain('iHome Store')
 
     expect(mcpCalls.map((c) => c.method)).toEqual(['initialize', 'tools/call'])
@@ -766,7 +766,7 @@ describe('SeoArticleWorkflow', () => {
 
     expect(wpCreatedBody).not.toBeNull()
     expect(String(wpCreatedBody!.slug)).toMatch(/^customslug-/)
-    expect(String(wpCreatedBody!.content)).toContain('<h2>Xem thêm</h2>')
+    expect(String(wpCreatedBody!.content)).toContain('<p><strong>Tham khảo thêm:</strong></p>')
     expect(String(wpCreatedBody!.content)).not.toContain('iHome Store')
   })
 })

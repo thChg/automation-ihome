@@ -12,6 +12,15 @@ export interface GeneratedArticle {
   metaDescription: string
   seoKeywords: string[]
   faq?: Array<{ question: string; answer: string }>
+  warnings?: string[]
+}
+
+export interface WpCategoryItem {
+  id: number
+  name: string
+  slug: string
+  parent: number
+  count: number
 }
 
 export interface RenderGeneratedArticleHtmlOptions {
@@ -33,6 +42,7 @@ export interface PublishArticleToWordPressParams {
   scheduledAt?: string | null
   existingWpPostId?: number | null
   featuredMediaId?: number | null
+  categoryIds?: number[]
   conflictMode: 'CONFLICT_409' | 'UPSERT_BY_SLUG'
 }
 
@@ -81,13 +91,23 @@ function wrapParagraphIfPlain(content: string): string {
   return `<p>${trimmed}</p>`
 }
 
-export function buildEvergreenSlug(source: string, fallbackPrefix = 'bai-viet'): string {
+export function buildEvergreenSlug(
+  source: string,
+  fallbackPrefix = 'bai-viet',
+  maxLength = 60,
+): string {
   const withoutTrailingYears = sanitizeAsciiSlug(source)
     .replace(/(?:^|-)(?:19|20)\d{2}(?:-(?:19|20)\d{2})*$/g, '')
     .replace(/^-+|-+$/g, '')
 
   if (withoutTrailingYears) {
-    return withoutTrailingYears.slice(0, 100).replace(/-+$/g, '')
+    if (withoutTrailingYears.length <= maxLength) {
+      return withoutTrailingYears
+    }
+    const sliced = withoutTrailingYears.slice(0, maxLength)
+    const lastDash = sliced.lastIndexOf('-')
+    const trimmed = lastDash >= Math.floor(maxLength * 0.5) ? sliced.slice(0, lastDash) : sliced
+    return trimmed.replace(/-+$/g, '')
   }
 
   const fallback = sanitizeAsciiSlug(fallbackPrefix)
@@ -157,18 +177,30 @@ export function renderGeneratedArticleHtml(
   let content = bodyParts.join('\n')
   const internalLinks = options?.internalLinks
   if (Array.isArray(internalLinks) && internalLinks.length > 0) {
-    const missingLinks = internalLinks.filter(
-      (link) => link?.url && link?.label && !content.includes(link.url),
-    )
-    if (missingLinks.length > 0) {
-      const linksHtml = missingLinks
-        .map((link) => `<li><a href="${escapeHtml(link.url)}">${escapeHtml(link.label)}</a></li>`)
-        .join('')
-      const brandName = (options?.brandName ?? '').trim()
-      const internalLinksHeading = brandName
-        ? `<h2>Xem thêm tại ${escapeHtml(brandName)}</h2>`
-        : '<h2>Xem thêm</h2>'
-      content += `\n${internalLinksHeading}\n<ul>${linksHtml}</ul>`
+    const validLinks = internalLinks.filter((link) => link?.url && link?.label)
+    const presentCount = validLinks.filter((link) => content.includes(link.url)).length
+    const minRequired = Math.min(2, validLinks.length)
+
+    if (presentCount < minRequired) {
+      const missingLinks = validLinks
+        .filter((link) => !content.includes(link.url))
+        .slice(0, 3)
+      if (missingLinks.length > 0) {
+        const linksHtml = missingLinks
+          .map((link) => `<li><a href="${escapeHtml(link.url)}">${escapeHtml(link.label)}</a></li>`)
+          .join('')
+        const brandName = (options?.brandName ?? '').trim()
+        const headingLabel = brandName
+          ? `Tham khảo thêm tại ${escapeHtml(brandName)}:`
+          : 'Tham khảo thêm:'
+        const relatedBlock = `<p><strong>${headingLabel}</strong></p>\n<ul>${linksHtml}</ul>`
+        const faqHeadingMatch = /<h2\b[^>]*>[^<]*(?:câu hỏi thường gặp|faq)[^<]*<\/h2>/i.exec(content)
+        if (faqHeadingMatch && faqHeadingMatch.index !== undefined) {
+          content = `${content.slice(0, faqHeadingMatch.index)}${relatedBlock}\n${content.slice(faqHeadingMatch.index)}`
+        } else {
+          content += `\n${relatedBlock}`
+        }
+      }
     }
   }
 
@@ -260,6 +292,12 @@ export async function publishArticleToWordPress(
   ) {
     postBody.featured_media = params.featuredMediaId
   }
+  const validCategoryIds = Array.isArray(params.categoryIds)
+    ? [...new Set(params.categoryIds.filter((id) => Number.isSafeInteger(id) && id > 0))]
+    : []
+  if (validCategoryIds.length > 0) {
+    postBody.categories = validCategoryIds
+  }
 
   const targetUrl = targetPostId ? `${postsUrl}/${targetPostId}` : postsUrl
   const response = await fetch(targetUrl, {
@@ -290,4 +328,49 @@ export async function publishArticleToWordPress(
   )
 
   return { id: post.id, url: post.link }
+}
+
+export async function listWordPressCategories(
+  creds: SiteWordPressCredentials,
+): Promise<WpCategoryItem[]> {
+  const base = new URL(creds.siteUrl)
+  const authorization = `Basic ${btoa(`${creds.username}:${creds.applicationPassword}`)}`
+
+  const response = await fetch(
+    `${base.origin}/wp-json/wp/v2/categories?per_page=100&hide_empty=false`,
+    {
+      headers: {
+        authorization,
+        accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(25_000),
+    },
+  )
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '')
+    throw new Error(`WordPress categories API HTTP ${response.status}: ${errText.slice(0, 160)}`)
+  }
+
+  const raw = (await response.json()) as unknown
+  if (!Array.isArray(raw)) {
+    throw new Error('WordPress categories API returned non-array payload')
+  }
+
+  const items: WpCategoryItem[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const id = Number(rec.id)
+    if (!Number.isSafeInteger(id) || id <= 0) continue
+    items.push({
+      id,
+      name: typeof rec.name === 'string' ? rec.name.normalize('NFC').trim() : '',
+      slug: typeof rec.slug === 'string' ? rec.slug.trim() : '',
+      parent: Number.isSafeInteger(Number(rec.parent)) ? Number(rec.parent) : 0,
+      count: Number.isSafeInteger(Number(rec.count)) ? Number(rec.count) : 0,
+    })
+  }
+
+  return items.sort((a, b) => a.name.localeCompare(b.name, 'vi'))
 }

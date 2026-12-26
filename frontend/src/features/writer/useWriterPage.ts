@@ -13,6 +13,7 @@ import {
   type SeoDraftListItem,
   type SeoSite,
   type UpdateDraftPayload,
+  type WpCategoryItem,
   type WriterPublicationMode,
 } from '../../api'
 import { extractApiError } from '../../lib/utils'
@@ -44,6 +45,7 @@ export type { DraftStatusFilter }
 
 export function useWriterPage() {
   const [sites, setSites] = useState<SeoSite[]>([])
+  const [wpCategoriesBySite, setWpCategoriesBySite] = useState<Record<number, WpCategoryItem[]>>({})
   const [skills, setSkills] = useState<AiSkillRecord[]>([])
   const [drafts, setDrafts] = useState<SeoDraftListItem[]>([])
   const [loadingInitial, setLoadingInitial] = useState(true)
@@ -97,6 +99,43 @@ export function useWriterPage() {
     () => sites.filter((site) => site.status === 'ACTIVE'),
     [sites],
   )
+
+  useEffect(() => {
+    const connectedIds = activeSites
+      .filter((site) => site.wpStatus === 'CONNECTED')
+      .map((site) => site.id)
+    if (connectedIds.length === 0) return
+
+    let active = true
+    async function loadWpCategories() {
+      const results = await Promise.all(
+        connectedIds.map(async (siteId) => {
+          try {
+            const res = await seoApi.listWordPressCategories(siteId)
+            return [siteId, res.data.categories] as const
+          } catch {
+            return null
+          }
+        }),
+      )
+      if (!active) return
+      setWpCategoriesBySite((prev) => {
+        const next = { ...prev }
+        let changed = false
+        for (const entry of results) {
+          if (!entry) continue
+          next[entry[0]] = entry[1]
+          changed = true
+        }
+        return changed ? next : prev
+      })
+    }
+
+    void loadWpCategories()
+    return () => {
+      active = false
+    }
+  }, [activeSites])
 
   const defaultSiteId = useMemo(() => pickDefaultSiteId(sites), [sites])
 
@@ -581,6 +620,7 @@ export function useWriterPage() {
   return {
     sites,
     activeSites,
+    wpCategoriesBySite,
     defaultSiteId,
     siteMap,
     skills,
